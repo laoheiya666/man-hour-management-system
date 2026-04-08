@@ -1,0 +1,25 @@
+# Root
+.idea/
+.vscode/
+*.iml
+*.log
+.DS_Store
+Thumbs.db
+
+# Backend
+backend/target/
+backend/data/
+backend/.mvn/wrapper/maven-wrapper.jar
+
+# Frontend
+web/node_modules/
+web/dist/
+web/.env.local
+
+# Miniapp
+miniapp/node_modules/
+miniapp/unpackage/
+
+# Env
+.env
+*.local

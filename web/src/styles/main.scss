@@ -1,0 +1,77 @@
+/* Brand overrides — avoid default Element Plus blue (#409EFF) */
+:root {
+  --el-color-primary: #3b82f6;
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-5: #93c5fd;
+  --el-color-primary-light-7: #bfdbfe;
+  --el-color-primary-light-8: #dbeafe;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-primary-dark-2: #2563eb;
+  --el-color-success: #10b981;
+  --el-color-success-light-3: #34d399;
+  --el-border-radius-base: 8px;
+  --wh-brand-dark: #0f172a;
+  --wh-brand-slate: #1e293b;
+  --wh-brand-accent: #3b82f6;
+  --wh-brand-success: #10b981;
+  --wh-brand-bg: #f8fafc;
+  --wh-card-shadow: 0 1px 3px 0 rgb(15 23 42 / 0.08), 0 1px 2px -1px rgb(15 23 42 / 0.08);
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  font-family:
+    'Segoe UI',
+    system-ui,
+    -apple-system,
+    BlinkMacSystemFont,
+    'PingFang SC',
+    'Microsoft YaHei',
+    sans-serif;
+  background: var(--wh-brand-bg);
+  color: var(--wh-brand-slate);
+}
+
+.wh-card {
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: var(--wh-card-shadow);
+  border: 1px solid rgb(226 232 240 / 0.9);
+}
+
+/* Quill global layout guard:
+   no matter parent layout (flex/grid/block), toolbar must stay above editor */
+.wh-quill {
+  display: block !important;
+  width: 100% !important;
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  box-sizing: border-box;
+}
+
+.wh-quill .ql-toolbar.ql-snow,
+.wh-quill .ql-container.ql-snow {
+  display: block !important;
+  float: none !important;
+  width: 100% !important;
+  max-width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.wh-quill .ql-container.ql-snow .ql-editor {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: pre-wrap;
+}

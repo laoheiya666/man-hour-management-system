@@ -1,0 +1,254 @@
+package com.workhours.controller;
+
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.workhours.common.R;
+import com.workhours.constant.Roles;
+import com.workhours.entity.Task;
+import com.workhours.entity.TaskFile;
+import com.workhours.entity.User;
+import com.workhours.mapper.UserMapper;
+import com.workhours.service.TaskService;
+import com.workhours.util.CurrentUser;
+import lombok.Data;
+import lombok.RequiredArgsConstructor;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+import java.math.BigDecimal;
+import java.time.LocalDateTime;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.stream.Collectors;
+
+@RestController
+@RequestMapping("/api/tasks")
+@RequiredArgsConstructor
+public class TaskController {
+
+    private final TaskService taskService;
+    private final UserMapper userMapper;
+
+    @GetMapping("/{id}")
+    public R<Map<String, Object>> getOne(@PathVariable Long id) {
+        taskService.assertCanView(id, CurrentUser.id());
+        Task t = taskService.get(id);
+        User viewer = userMapper.selectById(CurrentUser.id());
+        if (viewer != null && Roles.USER.equals(viewer.getRole())) {
+            return R.ok(taskService.toEmployeeDetailVo(t));
+        }
+        return R.ok(taskService.toDetailVo(t));
+    }
+
+    @GetMapping
+    public R<Map<String, Object>> list(
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "15") int size,
+            @RequestParam(required = false) Long projectId,
+            @RequestParam(required = false) Long assigneeId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false) String keyword
+    ) {
+        User viewer = userMapper.selectById(CurrentUser.id());
+        boolean employeeList = viewer != null && Roles.USER.equals(viewer.getRole());
+        if (employeeList) {
+            assigneeId = CurrentUser.id();
+        }
+        Page<Task> p = taskService.page(page, size, projectId, assigneeId, status, keyword);
+        Map<String, Object> res = new HashMap<>();
+        if (employeeList) {
+            res.put("records", p.getRecords().stream().map(taskService::toEmployeeVo).collect(Collectors.toList()));
+        } else {
+            res.put("records", p.getRecords().stream().map(taskService::toVo).collect(Collectors.toList()));
+        }
+        res.put("total", p.getTotal());
+        res.put("content", res.get("records"));
+        return R.ok(res);
+    }
+
+    @PostMapping
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> create(@RequestBody Map<String, Object> body) {
+        Task t = taskService.create(body);
+        return R.ok(taskService.toVo(t));
+    }
+
+    private Map<String, Object> voForCurrentViewer(Task t) {
+        User viewer = userMapper.selectById(CurrentUser.id());
+        if (viewer != null && Roles.USER.equals(viewer.getRole())) {
+            return taskService.toEmployeeVo(t);
+        }
+        return taskService.toVo(t);
+    }
+
+    @PutMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> update(@PathVariable Long id, @RequestBody Map<String, Object> body) {
+        Task t = taskService.update(id, body);
+        return R.ok(taskService.toVo(t));
+    }
+
+    @DeleteMapping("/{id}")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Void> delete(@PathVariable Long id) {
+        taskService.delete(id);
+        return R.ok();
+    }
+
+    @PostMapping("/{id}/accept")
+    public R<Map<String, Object>> accept(@PathVariable Long id) {
+        return R.ok(voForCurrentViewer(taskService.accept(id, CurrentUser.id())));
+    }
+
+    @PostMapping("/{id}/reject")
+    public R<Map<String, Object>> reject(@PathVariable Long id, @RequestBody RejectBody body) {
+        return R.ok(voForCurrentViewer(taskService.reject(id, CurrentUser.id(), body.getReason())));
+    }
+
+    @PostMapping("/{id}/reject/approve")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> approveReject(@PathVariable Long id, @RequestBody ApproveBody body) {
+        return R.ok(taskService.toVo(taskService.approveEmployeeReject(id, body.isApprove())));
+    }
+
+    @PostMapping("/{id}/delay")
+    public R<Map<String, Object>> requestDelay(@PathVariable Long id, @RequestBody(required = false) DelayRequestBody body) {
+        Integer mins = body != null ? body.getRequestedMinutes() : null;
+        return R.ok(voForCurrentViewer(taskService.requestDelay(id, CurrentUser.id(), mins)));
+    }
+
+    @PostMapping("/{id}/delay/approve")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> approveDelay(@PathVariable Long id, @RequestBody DelayApproveBody body) {
+        return R.ok(taskService.toVo(taskService.approveDelayRequest(id, body.isApprove(), body.getApprovedMinutes())));
+    }
+
+    @PostMapping("/{id}/resume")
+    public R<Map<String, Object>> resume(@PathVariable Long id) {
+        return R.ok(voForCurrentViewer(taskService.resume(id, CurrentUser.id())));
+    }
+
+    @PostMapping("/{id}/attach")
+    public R<Map<String, Object>> attach(@PathVariable Long id, @RequestBody AttachBody body) {
+        TaskFile f =
+                taskService.attach(
+                        id,
+                        CurrentUser.id(),
+                        body.getHash(),
+                        body.getFileType(),
+                        body.getOriginalName(),
+                        body.getSize() != null ? body.getSize() : 0L);
+        Map<String, Object> m = new HashMap<>();
+        m.put("id", f.getId());
+        return R.ok(m);
+    }
+
+    @DeleteMapping("/{id}/files/{fileId}")
+    public R<Void> deleteDraftFile(@PathVariable Long id, @PathVariable Long fileId) {
+        taskService.deleteDraftAttachment(id, fileId, CurrentUser.id());
+        return R.ok();
+    }
+
+    @PostMapping("/{id}/submit")
+    public R<Map<String, Object>> submit(@PathVariable Long id, @RequestBody(required = false) SubmitBody body) {
+        String html = body != null && body.getDeliveryHtml() != null ? body.getDeliveryHtml() : "";
+        return R.ok(voForCurrentViewer(taskService.submitForReview(id, CurrentUser.id(), html)));
+    }
+
+    @PostMapping("/{id}/withdraw-submission")
+    public R<Map<String, Object>> withdrawSubmission(@PathVariable Long id) {
+        taskService.withdrawSubmission(id, CurrentUser.id());
+        Task t = taskService.get(id);
+        User viewer = userMapper.selectById(CurrentUser.id());
+        if (viewer != null && Roles.USER.equals(viewer.getRole())) {
+            return R.ok(taskService.toEmployeeDetailVo(t));
+        }
+        return R.ok(taskService.toDetailVo(t));
+    }
+
+    @PostMapping("/{id}/review/approve")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> reviewApprove(@PathVariable Long id) {
+        return R.ok(taskService.toVo(taskService.approveReview(id)));
+    }
+
+    @PostMapping("/{id}/review/send-back")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> sendBack(@PathVariable Long id, @RequestBody SendBackBody body) {
+        LocalDateTime dl = body.getReworkDeadline() != null ? LocalDateTime.parse(body.getReworkDeadline().replace(" ", "T")) : null;
+        BigDecimal nh = body.getNextApproveHours();
+        return R.ok(taskService.toVo(taskService.sendBack(id, body.getReason(), dl, nh)));
+    }
+
+    @GetMapping("/{id}/remain")
+    public R<Map<String, Object>> remain(@PathVariable Long id) {
+        return R.ok(taskService.remainInfo(id, CurrentUser.id()));
+    }
+
+    @PostMapping("/{id}/withdraw")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> withdraw(@PathVariable Long id) {
+        return R.ok(taskService.toVo(taskService.withdrawByAdmin(id)));
+    }
+
+    @PostMapping("/{id}/remind")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> remind(@PathVariable Long id) {
+        return R.ok(taskService.toVo(taskService.remindAssignee(id)));
+    }
+
+    @PostMapping("/{id}/attach-admin")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Void> attachAdmin(@PathVariable Long id, @RequestBody AttachBody body) {
+        taskService.attachAsAdmin(
+                id,
+                body.getHash(),
+                body.getFileType(),
+                body.getOriginalName(),
+                body.getSize() != null ? body.getSize() : 0L);
+        return R.ok();
+    }
+
+    @Data
+    public static class RejectBody {
+        private String reason;
+    }
+
+    @Data
+    public static class ApproveBody {
+        private boolean approve;
+    }
+
+    @Data
+    public static class AttachBody {
+        private String hash;
+        private String fileType;
+        private String originalName;
+        private Long size;
+    }
+
+    @Data
+    public static class SendBackBody {
+        private String reason;
+        private String reworkDeadline;
+        /** 可选：返工完成后下次审核通过时按此工时（小时）入账；不传则仍按实际上下文计算 */
+        private BigDecimal nextApproveHours;
+    }
+
+    @Data
+    public static class DelayRequestBody {
+        /** 申请延长分钟数，默认 15，范围 15–30 */
+        private Integer requestedMinutes;
+    }
+
+    @Data
+    public static class DelayApproveBody {
+        private boolean approve;
+        /** 通过时实际延长分钟数，默认采用员工申请值，范围 15–30 */
+        private Integer approvedMinutes;
+    }
+
+    @Data
+    public static class SubmitBody {
+        private String deliveryHtml;
+    }
+}

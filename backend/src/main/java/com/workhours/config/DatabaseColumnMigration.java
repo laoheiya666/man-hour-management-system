@@ -1,0 +1,330 @@
+package com.workhours.config;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.CommandLineRunner;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.core.annotation.Order;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.stereotype.Component;
+
+/**
+ * 为已存在库补充 tasks 表字段（新装库由 bootstrap.sql 已含列）。
+ */
+@Component
+@Order(0)
+@ConditionalOnProperty(prefix = "app.init", name = "enabled", havingValue = "true", matchIfMissing = true)
+public class DatabaseColumnMigration implements CommandLineRunner {
+
+    private static final Logger log = LoggerFactory.getLogger(DatabaseColumnMigration.class);
+
+    private final JdbcTemplate jdbcTemplate;
+
+    public DatabaseColumnMigration(JdbcTemplate jdbcTemplate) {
+        this.jdbcTemplate = jdbcTemplate;
+    }
+
+    @Override
+    public void run(String... args) {
+        try {
+            if (!tableExists("users")) {
+                return;
+            }
+            addColumnIfMissing("users", "updated_at",
+                    "ALTER TABLE users ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+            ensureProjectCategoriesTable();
+            ensureProjectFilesTable();
+            ensureLevelTiersTable();
+            ensureSysSettingsTable();
+            addColumnIfMissing("projects", "category_id",
+                    "ALTER TABLE projects ADD COLUMN category_id BIGINT DEFAULT NULL");
+            addColumnIfMissing("projects", "no_files_confirmed",
+                    "ALTER TABLE projects ADD COLUMN no_files_confirmed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '管理员确认无附件'");
+            addColumnIfMissing("projects", "updated_at",
+                    "ALTER TABLE projects ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+            addColumnIfMissing("tasks", "reject_apply_count",
+                    "ALTER TABLE tasks ADD COLUMN reject_apply_count INT NOT NULL DEFAULT 0 COMMENT '员工申请驳回次数'");
+            addColumnIfMissing("tasks", "rework_round",
+                    "ALTER TABLE tasks ADD COLUMN rework_round INT NOT NULL DEFAULT 0 COMMENT '打回返工轮次'");
+            addColumnIfMissing("tasks", "std_work_hour_snapshot",
+                    "ALTER TABLE tasks ADD COLUMN std_work_hour_snapshot DECIMAL(10,2) DEFAULT NULL COMMENT '分配时锁定的项目标准工时'");
+            addColumnIfMissing("tasks", "pending_delay_minutes",
+                    "ALTER TABLE tasks ADD COLUMN pending_delay_minutes INT NULL COMMENT '员工申请延期，待管理员审核；0 表示未指定时长'");
+            addColumnIfMissing("tasks", "delivery_content",
+                    "ALTER TABLE tasks ADD COLUMN delivery_content MEDIUMTEXT NULL COMMENT '员工提交审核时的交付富文本 HTML'");
+            addColumnIfMissing("tasks", "deadline_remind_sent",
+                    "ALTER TABLE tasks ADD COLUMN deadline_remind_sent TINYINT(1) NOT NULL DEFAULT 0 COMMENT '截止前15分钟提醒是否已发'");
+            addColumnIfMissing("tasks", "pending_log_hours",
+                    "ALTER TABLE tasks ADD COLUMN pending_log_hours DECIMAL(10,2) DEFAULT NULL COMMENT '打回时可指定：下次审核通过时按此工时计入'");
+            addColumnIfMissing("tasks", "assigned_at",
+                    "ALTER TABLE tasks ADD COLUMN assigned_at DATETIME DEFAULT NULL COMMENT '任务下发/改派给当前负责人的时间'");
+            backfillTaskAssignedAt();
+            addColumnIfMissing("announcements", "is_pinned",
+                    "ALTER TABLE announcements ADD COLUMN is_pinned TINYINT(1) NOT NULL DEFAULT 0");
+            addColumnIfMissing("announcements", "sort_level",
+                    "ALTER TABLE announcements ADD COLUMN sort_level INT NOT NULL DEFAULT 0");
+            addColumnIfMissing("announcements", "require_confirm",
+                    "ALTER TABLE announcements ADD COLUMN require_confirm TINYINT(1) NOT NULL DEFAULT 1");
+            addColumnIfMissing("work_hour_adjustments", "initiator",
+                    "ALTER TABLE work_hour_adjustments ADD COLUMN initiator VARCHAR(16) NOT NULL DEFAULT 'ADMIN' COMMENT 'ADMIN, EMPLOYEE'");
+            addColumnIfMissing("work_hour_adjustments", "admin_approver_id",
+                    "ALTER TABLE work_hour_adjustments ADD COLUMN admin_approver_id BIGINT DEFAULT NULL");
+            addColumnIfMissing("user_announcement_reads", "view_count",
+                    "ALTER TABLE user_announcement_reads ADD COLUMN view_count INT NOT NULL DEFAULT 0");
+            addColumnIfMissing("user_announcement_reads", "last_view_at",
+                    "ALTER TABLE user_announcement_reads ADD COLUMN last_view_at DATETIME DEFAULT NULL");
+            addColumnIfMissing("user_announcement_reads", "confirmed_at",
+                    "ALTER TABLE user_announcement_reads ADD COLUMN confirmed_at DATETIME DEFAULT NULL");
+            addColumnIfMissing("comments", "parent_id",
+                    "ALTER TABLE comments ADD COLUMN parent_id BIGINT DEFAULT NULL");
+            ensurePostViewsTable();
+            ensurePostFilesTable();
+            ensurePostFavoritesTable();
+            ensureTaskTimelineEventsTable();
+            addColumnIfMissing("task_files", "timeline_event_id",
+                    "ALTER TABLE task_files ADD COLUMN timeline_event_id BIGINT DEFAULT NULL COMMENT '关联时间线事件，NULL=草稿'");
+            ensureTaskFilesTimelineIndexAndFk();
+        } catch (Exception e) {
+            log.warn("列增量迁移跳过或失败（可忽略若已最新）: {}", e.getMessage());
+        }
+    }
+
+    private void ensureProjectCategoriesTable() {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'project_categories'",
+                Integer.class);
+        if (n != null && n > 0) {
+            return;
+        }
+        jdbcTemplate.execute("""
+                CREATE TABLE project_categories (
+                  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                  name VARCHAR(128) NOT NULL UNIQUE,
+                  default_std_hours DECIMAL(10,2) NOT NULL DEFAULT 0,
+                  sort_order INT NOT NULL DEFAULT 0,
+                  is_other TINYINT(1) NOT NULL DEFAULT 0,
+                  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        log.info("已创建表 project_categories");
+    }
+
+    private void ensureProjectFilesTable() {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'project_files'",
+                Integer.class);
+        if (n != null && n > 0) {
+            return;
+        }
+        jdbcTemplate.execute("""
+                CREATE TABLE project_files (
+                  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                  project_id BIGINT NOT NULL,
+                  file_hash VARCHAR(128) NOT NULL,
+                  object_key VARCHAR(512) NOT NULL,
+                  original_name VARCHAR(512) DEFAULT NULL,
+                  file_size BIGINT DEFAULT 0,
+                  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  KEY idx_pfile_proj (project_id),
+                  CONSTRAINT fk_pfile_proj FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        log.info("已创建表 project_files");
+    }
+
+    private void ensureLevelTiersTable() {
+        if (!tableExists("level_tiers")) {
+            jdbcTemplate.execute("""
+                    CREATE TABLE level_tiers (
+                      id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                      sort_order INT NOT NULL DEFAULT 0,
+                      label VARCHAR(64) NOT NULL COMMENT '头衔名称',
+                      band_min INT NOT NULL COMMENT '用户分数区间下限（含），项目选项对应此值',
+                      band_max INT NOT NULL COMMENT '用户分数区间上限（含）',
+                      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                      KEY idx_level_tiers_sort (sort_order)
+                    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                    """);
+            log.info("已创建表 level_tiers");
+        }
+        Integer cnt = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM level_tiers", Integer.class);
+        if (cnt != null && cnt == 0) {
+            jdbcTemplate.update(
+                    "INSERT INTO level_tiers (sort_order, label, band_min, band_max) VALUES (0,'初级',0,9),(1,'中级',10,29),(2,'高级',30,59),(3,'资深',60,100)");
+            log.info("已写入默认等级档数据");
+        }
+    }
+
+    private void ensureSysSettingsTable() {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'sys_settings'",
+                Integer.class);
+        if (n != null && n > 0) {
+            return;
+        }
+        jdbcTemplate.execute("""
+                CREATE TABLE sys_settings (
+                  setting_key VARCHAR(128) PRIMARY KEY,
+                  setting_value TEXT,
+                  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        log.info("已创建表 sys_settings");
+        jdbcTemplate.update(
+                "INSERT INTO sys_settings (setting_key, setting_value) VALUES ('task.defaultSubmitDeadlineTime', '18:00:00')");
+    }
+
+    private void ensurePostViewsTable() {
+        if (tableExists("post_views")) {
+            return;
+        }
+        jdbcTemplate.execute("""
+                CREATE TABLE post_views (
+                  user_id BIGINT NOT NULL,
+                  post_id BIGINT NOT NULL,
+                  view_count INT NOT NULL DEFAULT 0,
+                  last_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+                  PRIMARY KEY (user_id, post_id),
+                  KEY idx_pv_post (post_id),
+                  CONSTRAINT fk_pv_user FOREIGN KEY (user_id) REFERENCES users(id),
+                  CONSTRAINT fk_pv_post FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        log.info("已创建表 post_views");
+    }
+
+    private void ensureTaskTimelineEventsTable() {
+        if (tableExists("task_timeline_events")) {
+            return;
+        }
+        jdbcTemplate.execute("""
+                CREATE TABLE task_timeline_events (
+                  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                  task_id BIGINT NOT NULL,
+                  event_type VARCHAR(32) NOT NULL,
+                  content_html MEDIUMTEXT,
+                  rework_round INT DEFAULT NULL,
+                  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  KEY idx_tte_task (task_id),
+                  CONSTRAINT fk_tte_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        log.info("已创建表 task_timeline_events");
+    }
+
+    private void ensurePostFilesTable() {
+        if (tableExists("post_files")) {
+            return;
+        }
+        jdbcTemplate.execute("""
+                CREATE TABLE post_files (
+                  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                  post_id BIGINT NOT NULL,
+                  file_type VARCHAR(16) NOT NULL COMMENT 'FILE, VIDEO',
+                  file_hash VARCHAR(128) NOT NULL,
+                  object_key VARCHAR(512) NOT NULL,
+                  original_name VARCHAR(512) DEFAULT NULL,
+                  file_size BIGINT DEFAULT 0,
+                  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  CONSTRAINT fk_pf_post FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+                  KEY idx_pf_post (post_id),
+                  KEY idx_pf_hash (file_hash)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        log.info("已创建表 post_files");
+    }
+
+    private void ensurePostFavoritesTable() {
+        if (tableExists("post_favorites")) {
+            return;
+        }
+        jdbcTemplate.execute("""
+                CREATE TABLE post_favorites (
+                  post_id BIGINT NOT NULL,
+                  user_id BIGINT NOT NULL,
+                  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  PRIMARY KEY (post_id, user_id),
+                  CONSTRAINT fk_pfav_post FOREIGN KEY (post_id) REFERENCES posts(id) ON DELETE CASCADE,
+                  CONSTRAINT fk_pfav_user FOREIGN KEY (user_id) REFERENCES users(id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        log.info("已创建表 post_favorites");
+    }
+
+    private boolean tableExists(String table) {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?",
+                Integer.class, table);
+        return n != null && n > 0;
+    }
+
+    private void addColumnIfMissing(String table, String column, String alterSql) {
+        Integer n = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = ? AND column_name = ?",
+                Integer.class, table, column);
+        if (n != null && n == 0) {
+            jdbcTemplate.execute(alterSql);
+            log.info("已添加列 {}.{}", table, column);
+        }
+    }
+
+    private void ensureTaskFilesTimelineIndexAndFk() {
+        if (!tableExists("task_files") || !tableExists("task_timeline_events")) {
+            return;
+        }
+        Integer idx = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'task_files' AND index_name = 'idx_tf_timeline'",
+                Integer.class);
+        if (idx != null && idx == 0) {
+            jdbcTemplate.execute("ALTER TABLE task_files ADD KEY idx_tf_timeline (timeline_event_id)");
+            log.info("已添加索引 task_files.idx_tf_timeline");
+        }
+        Integer fk = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM information_schema.table_constraints WHERE table_schema = DATABASE() AND table_name = 'task_files' AND constraint_name = 'fk_tf_tte'",
+                Integer.class);
+        if (fk != null && fk == 0) {
+            try {
+                jdbcTemplate.execute(
+                        "ALTER TABLE task_files ADD CONSTRAINT fk_tf_tte FOREIGN KEY (timeline_event_id) REFERENCES task_timeline_events(id) ON DELETE SET NULL");
+                log.info("已添加外键 task_files.fk_tf_tte");
+            } catch (Exception e) {
+                log.warn("添加 task_files.fk_tf_tte 失败（可忽略若已存在）: {}", e.getMessage());
+            }
+        }
+    }
+
+    /** 将 assigned_at 对齐为真实下发时间：优先 TASK_ASSIGNED 时间线，否则用任务行 created_at */
+    private void backfillTaskAssignedAt() {
+        try {
+            if (!tableExists("tasks")) {
+                return;
+            }
+            Integer col = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = DATABASE() AND table_name = 'tasks' AND column_name = 'assigned_at'",
+                    Integer.class);
+            if (col == null || col == 0) {
+                return;
+            }
+            int byCreated = jdbcTemplate.update("UPDATE tasks SET assigned_at = created_at WHERE assigned_at IS NULL");
+            int byTimeline = 0;
+            if (tableExists("task_timeline_events")) {
+                byTimeline = jdbcTemplate.update(
+                        """
+                                UPDATE tasks t
+                                INNER JOIN (
+                                  SELECT task_id, MIN(created_at) AS ca
+                                  FROM task_timeline_events
+                                  WHERE event_type = 'TASK_ASSIGNED'
+                                  GROUP BY task_id
+                                ) e ON t.id = e.task_id
+                                SET t.assigned_at = e.ca
+                                """);
+            }
+            if (byCreated > 0 || byTimeline > 0) {
+                log.info("已回填 tasks.assigned_at：缺省补 created_at {} 行，按时间线覆盖 {} 行", byCreated, byTimeline);
+            }
+        } catch (Exception e) {
+            log.warn("回填 assigned_at 跳过: {}", e.getMessage());
+        }
+    }
+}

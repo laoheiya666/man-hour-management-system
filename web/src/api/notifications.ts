@@ -1,0 +1,111 @@
+import http from './http'
+
+export interface AppNotification {
+  id: number
+  title: string
+  content?: string
+  read?: boolean
+  createdAt?: string
+  type?: string
+  refId?: number
+}
+
+/** 与后端 NotificationService.TASK_REF_NOTIFICATION_TYPES 一致，用于跳转任务与隐藏「标为已读」 */
+export const TASK_LINK_NOTIFICATION_TYPES = new Set([
+  'TASK_ASSIGNED',
+  'TASK_UPDATED',
+  'TASK_WITHDRAWN',
+  'TASK_REMIND',
+  'TASK_FILE',
+  'TASK_DONE',
+  'TASK_BACK',
+  'TASK',
+  'TASK_DELAY',
+  'TASK_EXPIRED',
+  'TASK_DEADLINE_SOON',
+])
+
+/** 管理端：ref_id 为任务 id（TASK_DELAY_REQUEST 单独带 #delay 锚点，见 pathForAdmin） */
+export const ADMIN_TASK_LINK_TYPES = new Set(['TASK_REJECT', 'TASK_REVIEW'])
+
+export const FORUM_NOTIFICATION_TYPES = new Set(['FORUM_COMMENT', 'FORUM_REPLY', 'FORUM_LIKE'])
+
+function pathForEmployee(n: AppNotification): string | null {
+  if (n.refId == null || !n.type) return null
+  if (TASK_LINK_NOTIFICATION_TYPES.has(n.type)) return `/employee/task/${n.refId}`
+  if (n.type === 'WH_ADJUST') return `/employee/submit?adjustment=${n.refId}`
+  if (n.type === 'WH_ADJUST_DENIED') return `/employee/work-hour-records`
+  if (FORUM_NOTIFICATION_TYPES.has(n.type)) return `/employee/forum/post/${n.refId}`
+  return null
+}
+
+function pathForAdmin(n: AppNotification): string | null {
+  if (n.refId == null || !n.type) return null
+  if (n.type === 'TASK_DELAY_REQUEST') return `/admin/task/${n.refId}#delay`
+  if (n.type === 'TASK_EXPIRED' || n.type === 'TASK_DEADLINE_SOON') return `/admin/task/${n.refId}`
+  if (n.type === 'TASK_REVIEW') return `/admin/task/${n.refId}#review`
+  if (n.type === 'TASK_REJECT') return `/admin/task/${n.refId}#reject`
+  if (ADMIN_TASK_LINK_TYPES.has(n.type)) return `/admin/task/${n.refId}`
+  if (n.type === 'WH_ADJUST_DONE') return '/admin/work-hours/adjustments'
+  if (n.type === 'WH_ADJUST_REQUEST') return '/admin/work-hours/adjustments'
+  if (FORUM_NOTIFICATION_TYPES.has(n.type)) return `/admin/forum/post/${n.refId}`
+  return null
+}
+
+export function employeeNotificationLink(n: AppNotification): string | null {
+  return pathForEmployee(n)
+}
+
+export function adminNotificationLink(n: AppNotification): string | null {
+  return pathForAdmin(n)
+}
+
+export function adminLinkLabel(n: AppNotification) {
+  if (n.type === 'WH_ADJUST_DONE') return '查看工时调整'
+  if (n.type === 'WH_ADJUST_REQUEST') return '审批工时申请'
+  if (n.type === 'TASK_REVIEW') return '审核任务'
+  if (n.type === 'TASK_REJECT') return '处理驳回'
+  if (n.type === 'TASK_DELAY_REQUEST') return '审批延期'
+  if (n.type === 'TASK_EXPIRED') return '查看任务（已过期）'
+  if (n.type === 'TASK_DEADLINE_SOON') return '查看任务'
+  if (n.type && FORUM_NOTIFICATION_TYPES.has(n.type)) return '前往论坛'
+  return '前往'
+}
+
+export async function getUnreadCount() {
+  const { data } = await http.get<{ count?: number } | number>('/api/notifications/unread-count')
+  if (typeof data === 'number') return data
+  return data?.count ?? 0
+}
+
+export async function listNotifications(params: {
+  page?: number
+  size?: number
+  read?: boolean
+  keyword?: string
+  tab?: 'task' | 'forum' | 'other'
+}) {
+  const { data } = await http.get<{
+    content?: AppNotification[]
+    records?: AppNotification[]
+    total?: number
+  }>('/api/notifications', { params })
+  return data
+}
+
+export async function getUnreadCountsByTab() {
+  const { data } = await http.get<{ task?: number; forum?: number; other?: number }>(
+    '/api/notifications/unread-by-tab'
+  )
+  return data ?? { task: 0, forum: 0, other: 0 }
+}
+
+export async function markRead(id: number) {
+  await http.post(`/api/notifications/${id}/read`)
+}
+
+/** 当前用户全部通知标为已读，返回更新条数 */
+export async function markAllNotificationsRead() {
+  const { data } = await http.post<number>('/api/notifications/mark-all-read')
+  return typeof data === 'number' ? data : 0
+}

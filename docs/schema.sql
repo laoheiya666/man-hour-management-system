@@ -1,0 +1,223 @@
+-- 企业级工时管理系统 MySQL 8.0 DDL
+SET NAMES utf8mb4;
+SET FOREIGN_KEY_CHECKS = 0;
+
+CREATE DATABASE IF NOT EXISTS workhours DEFAULT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE workhours;
+
+DROP TABLE IF EXISTS operation_logs;
+DROP TABLE IF EXISTS notifications;
+DROP TABLE IF EXISTS post_likes;
+DROP TABLE IF EXISTS comments;
+DROP TABLE IF EXISTS posts;
+DROP TABLE IF EXISTS user_announcement_reads;
+DROP TABLE IF EXISTS announcements;
+DROP TABLE IF EXISTS work_hour_adjustments;
+DROP TABLE IF EXISTS task_files;
+DROP TABLE IF EXISTS file_storage_dedup;
+DROP TABLE IF EXISTS work_logs;
+DROP TABLE IF EXISTS tasks;
+DROP TABLE IF EXISTS project_files;
+DROP TABLE IF EXISTS projects;
+DROP TABLE IF EXISTS project_categories;
+DROP TABLE IF EXISTS users;
+
+CREATE TABLE users (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  username VARCHAR(64) NOT NULL UNIQUE,
+  password VARCHAR(255) NOT NULL,
+  avatar VARCHAR(512) DEFAULT NULL,
+  role VARCHAR(32) NOT NULL DEFAULT 'USER' COMMENT 'ADMIN, USER',
+  level_score INT NOT NULL DEFAULT 0 COMMENT '0-100',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE project_categories (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  name VARCHAR(128) NOT NULL UNIQUE,
+  default_std_hours DECIMAL(10,2) NOT NULL DEFAULT 0,
+  sort_order INT NOT NULL DEFAULT 0,
+  is_other TINYINT(1) NOT NULL DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE projects (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  title VARCHAR(255) NOT NULL,
+  content TEXT,
+  level_limit INT NOT NULL DEFAULT 0 COMMENT '最低等级分要求',
+  category VARCHAR(128) DEFAULT NULL,
+  category_id BIGINT DEFAULT NULL,
+  no_files_confirmed TINYINT(1) NOT NULL DEFAULT 0,
+  std_work_hour DECIMAL(10,2) NOT NULL DEFAULT 0,
+  created_by BIGINT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_proj_user FOREIGN KEY (created_by) REFERENCES users(id),
+  CONSTRAINT fk_proj_cat FOREIGN KEY (category_id) REFERENCES project_categories(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE project_files (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  project_id BIGINT NOT NULL,
+  file_hash VARCHAR(128) NOT NULL,
+  object_key VARCHAR(512) NOT NULL,
+  original_name VARCHAR(512) DEFAULT NULL,
+  file_size BIGINT DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_pfile_proj FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+  KEY idx_pfile_proj (project_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE tasks (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  title VARCHAR(255) DEFAULT NULL COMMENT '展示标题，默认可由项目名生成',
+  project_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL COMMENT '被指员工',
+  status VARCHAR(32) NOT NULL DEFAULT 'PENDING_ACCEPT',
+  start_time DATETIME DEFAULT NULL,
+  end_time DATETIME DEFAULT NULL,
+  submit_deadline DATETIME DEFAULT NULL COMMENT '提交/返工截止时间',
+  reject_reason TEXT COMMENT '员工驳回或管理员打回富文本',
+  delay_count INT NOT NULL DEFAULT 0,
+  reject_apply_count INT NOT NULL DEFAULT 0 COMMENT '员工申请驳回次数',
+  rework_round INT NOT NULL DEFAULT 0 COMMENT '打回返工轮次',
+  rework_deadline DATETIME DEFAULT NULL COMMENT '打回后重做截止时间',
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  CONSTRAINT fk_task_proj FOREIGN KEY (project_id) REFERENCES projects(id),
+  CONSTRAINT fk_task_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE task_timeline_events (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  task_id BIGINT NOT NULL,
+  event_type VARCHAR(32) NOT NULL,
+  content_html MEDIUMTEXT,
+  rework_round INT DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_tte_task (task_id),
+  CONSTRAINT fk_tte_task FOREIGN KEY (task_id) REFERENCES tasks(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE work_logs (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  task_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  actual_hours DECIMAL(10,2) NOT NULL DEFAULT 0,
+  is_rework TINYINT(1) NOT NULL DEFAULT 0,
+  remark VARCHAR(512) DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_wl_task FOREIGN KEY (task_id) REFERENCES tasks(id),
+  CONSTRAINT fk_wl_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE file_storage_dedup (
+  file_hash VARCHAR(128) PRIMARY KEY,
+  object_key VARCHAR(512) NOT NULL,
+  content_type VARCHAR(128) DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE task_files (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  task_id BIGINT NOT NULL,
+  timeline_event_id BIGINT DEFAULT NULL COMMENT '关联 task_timeline_events.id；NULL=草稿',
+  file_type VARCHAR(16) NOT NULL COMMENT 'FILE, VIDEO',
+  file_hash VARCHAR(128) NOT NULL,
+  object_key VARCHAR(512) NOT NULL,
+  original_name VARCHAR(512) DEFAULT NULL,
+  file_size BIGINT DEFAULT 0,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_tf_task FOREIGN KEY (task_id) REFERENCES tasks(id),
+  KEY idx_tf_hash (file_hash),
+  KEY idx_tf_timeline (timeline_event_id),
+  CONSTRAINT fk_tf_tte FOREIGN KEY (timeline_event_id) REFERENCES task_timeline_events(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE work_hour_adjustments (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  task_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  old_hours DECIMAL(10,2) NOT NULL,
+  new_hours DECIMAL(10,2) NOT NULL,
+  reason VARCHAR(512) DEFAULT NULL,
+  status VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING, CONFIRMED, REJECTED',
+  created_by BIGINT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  responded_at DATETIME DEFAULT NULL,
+  CONSTRAINT fk_wha_task FOREIGN KEY (task_id) REFERENCES tasks(id),
+  CONSTRAINT fk_wha_user FOREIGN KEY (user_id) REFERENCES users(id),
+  CONSTRAINT fk_wha_admin FOREIGN KEY (created_by) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE announcements (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  title VARCHAR(255) NOT NULL,
+  content TEXT NOT NULL,
+  is_mandatory TINYINT(1) NOT NULL DEFAULT 1,
+  update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE user_announcement_reads (
+  user_id BIGINT NOT NULL,
+  announcement_id BIGINT NOT NULL,
+  read_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (user_id, announcement_id),
+  CONSTRAINT fk_uar_user FOREIGN KEY (user_id) REFERENCES users(id),
+  CONSTRAINT fk_uar_ann FOREIGN KEY (announcement_id) REFERENCES announcements(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE posts (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  content TEXT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_post_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE comments (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  post_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  content TEXT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_c_post FOREIGN KEY (post_id) REFERENCES posts(id),
+  CONSTRAINT fk_c_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE post_likes (
+  post_id BIGINT NOT NULL,
+  user_id BIGINT NOT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (post_id, user_id),
+  CONSTRAINT fk_pl_post FOREIGN KEY (post_id) REFERENCES posts(id),
+  CONSTRAINT fk_pl_user FOREIGN KEY (user_id) REFERENCES users(id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE notifications (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT NOT NULL,
+  title VARCHAR(255) NOT NULL,
+  content VARCHAR(1024) DEFAULT NULL,
+  is_read TINYINT(1) NOT NULL DEFAULT 0,
+  type VARCHAR(64) DEFAULT NULL,
+  ref_id BIGINT DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_notif_user FOREIGN KEY (user_id) REFERENCES users(id),
+  KEY idx_notif_user_read (user_id, is_read)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE TABLE operation_logs (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  user_id BIGINT DEFAULT NULL,
+  username VARCHAR(64) DEFAULT NULL,
+  action VARCHAR(128) NOT NULL,
+  detail TEXT,
+  ip VARCHAR(64) DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  KEY idx_op_time (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+SET FOREIGN_KEY_CHECKS = 1;

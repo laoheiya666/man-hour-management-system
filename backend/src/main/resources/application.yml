@@ -1,0 +1,64 @@
+server:
+  port: 8080
+  tomcat:
+    # 与 spring.servlet.multipart 对齐，避免大快传/压缩包被 Tomcat 默认限制切断导致前端 Network Error
+    max-http-form-post-size: 120MB
+    max-swallow-size: 120MB
+
+spring:
+  autoconfigure:
+    # 默认排除 Redis：无 Redis 时仍可启动；需多实例通知时请启动 Redis 并删除本段 exclude
+    exclude:
+      - org.springframework.boot.autoconfigure.data.redis.RedisAutoConfiguration
+  application:
+    name: workhours-backend
+  datasource:
+    # createDatabaseIfNotExist：首次连接时若不存在 workhours 库则自动创建
+    url: jdbc:mysql://127.0.0.1:3306/workhours?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: root
+    password: "123456"
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jackson:
+    serialization:
+      write-dates-as-timestamps: false
+  servlet:
+    multipart:
+      max-file-size: 100MB
+      max-request-size: 120MB
+  data:
+    redis:
+      host: ${REDIS_HOST:127.0.0.1}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+
+springdoc:
+  api-docs:
+    path: /v3/api-docs
+  swagger-ui:
+    path: /swagger-ui.html
+
+mybatis-plus:
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    map-underscore-to-camel-case: true
+    log-impl: org.apache.ibatis.logging.stdout.StdOutImpl
+
+app:
+  # 文件存储：local=本机目录（无需 MinIO，适合开发测试）；minio=对象存储
+  storage:
+    mode: local
+    local:
+      root: ./data/local-files
+  jwt:
+    secret: WorkHoursEnterpriseJwtSecretKeyMustBeLongEnough256Bits!!
+    expiration-ms: 86400000
+  minio:
+    endpoint: http://127.0.0.1:9000
+    access-key: minioadmin
+    secret-key: minioadmin
+    bucket: workhours
+  init:
+    enabled: true
+  mock-data:
+    # 为 true 时启动后自动写入测试数据（100 项目、mock_u01–mock_u10、50 任务，幂等）
+    enabled: true

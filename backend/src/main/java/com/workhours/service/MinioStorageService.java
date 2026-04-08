@@ -1,0 +1,103 @@
+package com.workhours.service;
+
+import com.workhours.config.MinioProperties;
+import io.minio.BucketExistsArgs;
+import io.minio.GetPresignedObjectUrlArgs;
+import io.minio.MakeBucketArgs;
+import io.minio.MinioClient;
+import io.minio.PutObjectArgs;
+import lombok.RequiredArgsConstructor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.stereotype.Service;
+
+import jakarta.annotation.PostConstruct;
+
+import java.io.ByteArrayInputStream;
+import java.io.InputStream;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+
+@Service
+@RequiredArgsConstructor
+@ConditionalOnProperty(name = "app.storage.mode", havingValue = "minio")
+public class MinioStorageService {
+
+    private static final Logger log = LoggerFactory.getLogger(MinioStorageService.class);
+
+    private final MinioClient minioClient;
+    private final MinioProperties props;
+
+    /**
+     * 启动时尝试建桶；MinIO 未启动时不阻塞应用（上传时仍会重试）。
+     */
+    @PostConstruct
+    public void tryEnsureBucketOnStartup() {
+        try {
+            ensureBucketInternal();
+            log.info("MinIO 已就绪: {}", props.getEndpoint());
+        } catch (Exception e) {
+            log.warn("MinIO 暂不可用 ({})，应用仍会继续启动；需要上传文件时请启动 MinIO。原因: {}",
+                    props.getEndpoint(), e.getMessage());
+        }
+    }
+
+    private synchronized void ensureBucketInternal() throws Exception {
+        String b = props.getBucket();
+        boolean ok = minioClient.bucketExists(BucketExistsArgs.builder().bucket(b).build());
+        if (!ok) {
+            minioClient.makeBucket(MakeBucketArgs.builder().bucket(b).build());
+        }
+    }
+
+    public String putObject(String objectKey, byte[] data, String contentType) throws Exception {
+        ensureBucketInternal();
+        minioClient.putObject(
+                PutObjectArgs.builder()
+                        .bucket(props.getBucket())
+                        .object(objectKey)
+                        .stream(new ByteArrayInputStream(data), data.length, -1)
+                        .contentType(contentType != null ? contentType : "application/octet-stream")
+                        .build());
+        return objectKey;
+    }
+
+    /** 从临时文件流式上传，避免大文件一次性读入内存。 */
+    public String putObjectFromFile(String objectKey, Path file, String contentType) throws Exception {
+        ensureBucketInternal();
+        long size = Files.size(file);
+        try (InputStream in = Files.newInputStream(file)) {
+            minioClient.putObject(
+                    PutObjectArgs.builder()
+                            .bucket(props.getBucket())
+                            .object(objectKey)
+                            .stream(in, size, -1)
+                            .contentType(contentType != null ? contentType : "application/octet-stream")
+                            .build());
+        }
+        return objectKey;
+    }
+
+    public String newObjectKey(String prefix, String suffix) {
+        return prefix + "/" + UUID.randomUUID() + (suffix != null ? suffix : "");
+    }
+
+    public String presignedGetUrl(String objectKey) throws Exception {
+        ensureBucketInternal();
+        return minioClient.getPresignedObjectUrl(
+                GetPresignedObjectUrlArgs.builder()
+                        .method(io.minio.http.Method.GET)
+                        .bucket(props.getBucket())
+                        .object(objectKey)
+                        .expiry(1, TimeUnit.HOURS)
+                        .build());
+    }
+
+    public String publicUrl(String objectKey) {
+        String ep = props.getEndpoint().replaceAll("/$", "");
+        return ep + "/" + props.getBucket() + "/" + objectKey;
+    }
+}
