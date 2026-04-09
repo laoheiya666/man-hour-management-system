@@ -5,9 +5,12 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.workhours.common.BusinessException;
+import com.workhours.constant.Roles;
 import com.workhours.constant.TaskStatus;
 import com.workhours.entity.SysSetting;
+import com.workhours.entity.User;
 import com.workhours.mapper.SysSettingMapper;
+import com.workhours.mapper.UserMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -36,6 +39,17 @@ public class SystemSettingService {
     public static final String KEY_PROJECT_ASSIGNMENT_UI = "project.assignmentUi";
     /** 简版 Excel 导出列（JSON 字符串数组，键见 WorkHourExcelExportService） */
     public static final String KEY_WORK_HOUR_SIMPLE_EXPORT_COLUMNS = "workHour.simpleExportColumns";
+    /**
+     * 管理端「工时记录」导出<strong>简版</strong>是否在表格上方附加汇总统计（true/false，默认开启）。
+     * 员工「我的工时」导出汇总在个人资料 per-user 字段 {@code users.work_hour_export_summary}。
+     */
+    public static final String KEY_WORK_HOUR_EXPORT_SUMMARY = "workHour.exportSummary";
+
+    /** 管理端「工时记录」导出<strong>完整版</strong>是否附加汇总统计；与简版独立。 */
+    public static final String KEY_WORK_HOUR_EXPORT_SUMMARY_FULL = "workHour.exportSummaryFull";
+
+    /** 论坛/帖子详情评论框：随机占位提示语（JSON 字符串数组，在管理端「系统设置」维护） */
+    public static final String KEY_FORUM_COMMENT_PLACEHOLDERS = "forum.commentPlaceholders";
 
     /**
      * 任务状态展示：order 决定列表排序优先级（前项优先）；colors 为 #RRGGBB。
@@ -45,22 +59,56 @@ public class SystemSettingService {
     public static final String DEFAULT_PROJECT_ASSIGNMENT_UI_JSON = "{\"colors\":{\"ASSIGNED\":\"#409eff\",\"UNASSIGNED\":\"#f56c6c\"}}";
 
     public static final String DEFAULT_WORK_HOUR_SIMPLE_EXPORT_COLUMNS_JSON =
-            "[\"seq\",\"taskId\",\"taskTitle\",\"projectTitle\",\"projectCreatedAt\",\"taskAssignedAt\",\"assignee\",\"reworkCount\",\"hours\"]";
+            "[\"seq\",\"taskId\",\"taskTitle\",\"projectTitle\",\"stdWorkHourAssign\",\"negotiationBaselineHours\",\"projectSettlementWorkHours\",\"projectCreatedAt\",\"taskAssignedAt\",\"assignee\",\"reworkCount\",\"initialWorkHours\",\"remark\"]";
+
+    public static final String DEFAULT_FORUM_COMMENT_PLACEHOLDERS_JSON = "["
+            + "\"轻轻敲醒沉睡的心灵，让我看看你的点评\","
+            + "\"哎呦，不错哦，发条评论吧\","
+            + "\"有话好好说，评论区见真章\","
+            + "\"理性讨论，友善发言\","
+            + "\"留下你的想法，一起交流\","
+            + "\"别急，先把观点说清楚\","
+            + "\"点个赞不够？再说两句\","
+            + "\"来都来了，评论一句再走\","
+            + "\"你的看法，大家都想听\","
+            + "\"好帖配好评论，等你来补全\""
+            + "]";
 
     private static final Set<String> WORK_HOUR_EXPORT_ALLOWED_KEYS = Set.of(
             "seq",
             "taskId",
             "taskTitle",
             "projectTitle",
+            "stdWorkHourAssign",
+            "negotiationBaselineHours",
+            "projectLastCompletedWorkHours",
+            "projectSettlementWorkHours",
             "projectCreatedAt",
             "taskAssignedAt",
             "assignee",
             "reworkCount",
             "hours",
+            "initialWorkHours",
             "remark",
             "workDate",
             "isRework",
             "logId");
+
+    /** 员工「我的工时」简版导出：仅可选这些列（无全站默认联动） */
+    private static final List<String> DEFAULT_EMPLOYEE_EXPORT_KEYS_ORDERED = List.of(
+            "seq",
+            "taskId",
+            "taskTitle",
+            "projectTitle",
+            "stdWorkHourAssign",
+            "negotiationBaselineHours",
+            "projectSettlementWorkHours",
+            "workDate",
+            "initialWorkHours",
+            "reworkCount",
+            "remark");
+
+    private static final Set<String> EMPLOYEE_EXPORT_ALLOWED_KEYS = Set.copyOf(DEFAULT_EMPLOYEE_EXPORT_KEYS_ORDERED);
 
     private static final Map<String, String> KNOWN_DEFAULTS;
 
@@ -70,6 +118,9 @@ public class SystemSettingService {
         m.put(KEY_TASK_STATUS_UI, DEFAULT_TASK_STATUS_UI_JSON);
         m.put(KEY_PROJECT_ASSIGNMENT_UI, DEFAULT_PROJECT_ASSIGNMENT_UI_JSON);
         m.put(KEY_WORK_HOUR_SIMPLE_EXPORT_COLUMNS, DEFAULT_WORK_HOUR_SIMPLE_EXPORT_COLUMNS_JSON);
+        m.put(KEY_WORK_HOUR_EXPORT_SUMMARY, "true");
+        m.put(KEY_WORK_HOUR_EXPORT_SUMMARY_FULL, "true");
+        m.put(KEY_FORUM_COMMENT_PLACEHOLDERS, DEFAULT_FORUM_COMMENT_PLACEHOLDERS_JSON);
         KNOWN_DEFAULTS = Collections.unmodifiableMap(m);
     }
 
@@ -79,14 +130,19 @@ public class SystemSettingService {
     private static final DateTimeFormatter TIME_HH_MM = DateTimeFormatter.ofPattern("HH:mm");
 
     private final SysSettingMapper sysSettingMapper;
+    private final UserMapper userMapper;
     private final ObjectMapper objectMapper;
 
     public void ensureDefaultsExist() {
         for (Map.Entry<String, String> e : KNOWN_DEFAULTS.entrySet()) {
             if (sysSettingMapper.selectById(e.getKey()) == null) {
+                String val = e.getValue();
+                if (KEY_WORK_HOUR_EXPORT_SUMMARY_FULL.equals(e.getKey())) {
+                    val = getValueOrDefault(KEY_WORK_HOUR_EXPORT_SUMMARY, val);
+                }
                 SysSetting s = new SysSetting();
                 s.setSettingKey(e.getKey());
-                s.setSettingValue(e.getValue());
+                s.setSettingValue(val);
                 sysSettingMapper.insert(s);
             }
         }
@@ -120,6 +176,11 @@ public class SystemSettingService {
                 val = normalizeProjectAssignmentUiJson(val);
             } else if (KEY_WORK_HOUR_SIMPLE_EXPORT_COLUMNS.equals(key)) {
                 val = normalizeWorkHourSimpleExportColumnsJson(val);
+            } else if (KEY_WORK_HOUR_EXPORT_SUMMARY.equals(key)
+                    || KEY_WORK_HOUR_EXPORT_SUMMARY_FULL.equals(key)) {
+                val = normalizeBooleanStringSetting(val, key);
+            } else if (KEY_FORUM_COMMENT_PLACEHOLDERS.equals(key)) {
+                val = normalizeForumCommentPlaceholdersJson(val);
             }
             SysSetting row = sysSettingMapper.selectById(key);
             if (row == null) {
@@ -172,6 +233,42 @@ public class SystemSettingService {
         return m;
     }
 
+    /** 论坛评论输入框占位：从系统设置读取；非法则回退默认 JSON。 */
+    public List<String> getForumCommentPlaceholders() {
+        ensureDefaultsExist();
+        String raw = getValueOrDefault(KEY_FORUM_COMMENT_PLACEHOLDERS, DEFAULT_FORUM_COMMENT_PLACEHOLDERS_JSON);
+        try {
+            JsonNode arr = objectMapper.readTree(raw);
+            if (!arr.isArray() || arr.isEmpty()) {
+                return readDefaultForumPlaceholders();
+            }
+            List<String> out = new ArrayList<>();
+            for (JsonNode n : arr) {
+                if (n != null && n.isTextual()) {
+                    String s = n.asText().trim();
+                    if (!s.isEmpty() && s.length() <= 240) {
+                        out.add(s);
+                    }
+                }
+                if (out.size() >= 50) {
+                    break;
+                }
+            }
+            return out.isEmpty() ? readDefaultForumPlaceholders() : Collections.unmodifiableList(out);
+        } catch (Exception e) {
+            return readDefaultForumPlaceholders();
+        }
+    }
+
+    private List<String> readDefaultForumPlaceholders() {
+        try {
+            return objectMapper.readValue(DEFAULT_FORUM_COMMENT_PLACEHOLDERS_JSON, new TypeReference<>() {
+            });
+        } catch (Exception e) {
+            return List.of("发条友善的评论吧～");
+        }
+    }
+
     private Map<String, Object> readJsonObjectMap(String raw, String fallbackJson) {
         try {
             return objectMapper.readValue(raw, new TypeReference<>() {
@@ -220,12 +317,46 @@ public class SystemSettingService {
         }
     }
 
+    /** 管理端「工时记录」<strong>简版</strong>导出是否附加汇总块。 */
+    public boolean isWorkHourExportSummarySimpleEnabled() {
+        String v = getValueOrDefault(KEY_WORK_HOUR_EXPORT_SUMMARY, "true");
+        return "true".equalsIgnoreCase(v.trim());
+    }
+
+    /** 管理端「工时记录」<strong>完整版</strong>导出是否附加汇总块。 */
+    public boolean isWorkHourExportSummaryFullEnabled() {
+        String v = getValueOrDefault(KEY_WORK_HOUR_EXPORT_SUMMARY_FULL, "true");
+        return "true".equalsIgnoreCase(v.trim());
+    }
+
+    /**
+     * @param mode 请求参数 {@code simple} 或 {@code full}（见导出接口）
+     */
+    public boolean isAdminWorkHourExportSummaryEnabledForMode(String mode) {
+        if (mode != null && "simple".equalsIgnoreCase(mode.trim())) {
+            return isWorkHourExportSummarySimpleEnabled();
+        }
+        return isWorkHourExportSummaryFullEnabled();
+    }
+
     public List<String> getWorkHourSimpleExportColumnKeys() {
         try {
             String raw = getValueOrDefault(KEY_WORK_HOUR_SIMPLE_EXPORT_COLUMNS, DEFAULT_WORK_HOUR_SIMPLE_EXPORT_COLUMNS_JSON);
+            return filterWorkHourExportKeysFromJsonArray(raw);
+        } catch (Exception e) {
+            return parseWorkHourColumnKeysFromDefaultJson();
+        }
+    }
+
+    /** 解析用户个人配置的导出列 JSON，无效或为空返回 null（不用全站默认兜底） */
+    public List<String> parseUserWorkHourExportColumnsOrNull(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
             JsonNode arr = objectMapper.readTree(raw);
-            if (!arr.isArray() || arr.isEmpty()) {
-                return parseWorkHourColumnKeysFromDefaultJson();
+            if (!arr.isArray()) {
+                return null;
             }
             List<String> out = new ArrayList<>();
             for (JsonNode n : arr) {
@@ -236,13 +367,157 @@ public class SystemSettingService {
                     }
                 }
             }
-            if (out.isEmpty()) {
-                return parseWorkHourColumnKeysFromDefaultJson();
-            }
-            return out;
+            return out.isEmpty() ? null : out;
         } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * 简版导出列：管理员 = 个人配置（若有）否则全站设置；员工 = 个人配置（若有）否则 {@link #getDefaultEmployeeExportKeys()}。
+     */
+    public List<String> resolveWorkHourSimpleExportKeysForUser(Long userId) {
+        if (userId == null) {
+            return getWorkHourSimpleExportColumnKeys();
+        }
+        User u = userMapper.selectById(userId);
+        if (u == null) {
+            return getWorkHourSimpleExportColumnKeys();
+        }
+        if (Roles.USER.equals(u.getRole())) {
+            List<String> p = parseUserEmployeeExportColumnsOrNull(u.getWorkHourSimpleExportColumns());
+            if (p != null && !p.isEmpty()) {
+                return p;
+            }
+            return getDefaultEmployeeExportKeys();
+        }
+        List<String> personal = parseUserWorkHourExportColumnsOrNull(u.getWorkHourSimpleExportColumns());
+        if (personal != null && !personal.isEmpty()) {
+            return personal;
+        }
+        return getWorkHourSimpleExportColumnKeys();
+    }
+
+    public List<String> getDefaultEmployeeExportKeys() {
+        return List.copyOf(DEFAULT_EMPLOYEE_EXPORT_KEYS_ORDERED);
+    }
+
+    /** 员工个人资料保存的简版导出列（仅员工键；hours 等旧键会映射） */
+    public List<String> parseUserEmployeeExportColumnsOrNull(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            JsonNode arr = objectMapper.readTree(raw);
+            if (!arr.isArray()) {
+                return null;
+            }
+            LinkedHashSet<String> ordered = new LinkedHashSet<>();
+            for (JsonNode n : arr) {
+                if (n != null && n.isTextual()) {
+                    String s = mapEmployeeLegacyExportKey(n.asText().trim());
+                    if (EMPLOYEE_EXPORT_ALLOWED_KEYS.contains(s)) {
+                        ordered.add(s);
+                    }
+                }
+            }
+            return ordered.isEmpty() ? null : new ArrayList<>(ordered);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String mapEmployeeLegacyExportKey(String s) {
+        if ("hours".equals(s)) {
+            return "initialWorkHours";
+        }
+        if ("projectLastCompletedWorkHours".equals(s)) {
+            return "projectSettlementWorkHours";
+        }
+        return s;
+    }
+
+    /** 按账号角色序列化个人导出列（员工仅允许 EMPLOYEE_EXPORT_ALLOWED_KEYS） */
+    public String serializeWorkHourExportColumnsForUser(Long userId, List<String> keys) {
+        User u = userMapper.selectById(userId);
+        if (u == null) {
+            throw new BusinessException("用户不存在");
+        }
+        if (Roles.USER.equals(u.getRole())) {
+            return serializeEmployeeWorkHourExportColumns(keys);
+        }
+        return serializeWorkHourExportColumns(keys);
+    }
+
+    private String serializeEmployeeWorkHourExportColumns(List<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            throw new BusinessException("至少选择一列");
+        }
+        LinkedHashSet<String> ordered = new LinkedHashSet<>();
+        for (String k : keys) {
+            if (k == null || k.isBlank()) {
+                continue;
+            }
+            String s = mapEmployeeLegacyExportKey(k.trim());
+            if (!EMPLOYEE_EXPORT_ALLOWED_KEYS.contains(s)) {
+                throw new BusinessException("非法导出列: " + k);
+            }
+            ordered.add(s);
+        }
+        if (ordered.isEmpty()) {
+            throw new BusinessException("至少选择一列");
+        }
+        try {
+            return objectMapper.writeValueAsString(new ArrayList<>(ordered));
+        } catch (Exception e) {
+            throw new BusinessException("导出列配置序列化失败");
+        }
+    }
+
+    /** 校验并序列化个人导出列配置 */
+    public String serializeWorkHourExportColumns(List<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            throw new BusinessException("至少选择一列");
+        }
+        LinkedHashSet<String> ordered = new LinkedHashSet<>();
+        for (String k : keys) {
+            if (k == null || k.isBlank()) {
+                continue;
+            }
+            String s = k.trim();
+            if (!WORK_HOUR_EXPORT_ALLOWED_KEYS.contains(s)) {
+                throw new BusinessException("非法导出列: " + s);
+            }
+            ordered.add(s);
+        }
+        if (ordered.isEmpty()) {
+            throw new BusinessException("至少选择一列");
+        }
+        try {
+            return objectMapper.writeValueAsString(new ArrayList<>(ordered));
+        } catch (Exception e) {
+            throw new BusinessException("导出列配置序列化失败");
+        }
+    }
+
+    private List<String> filterWorkHourExportKeysFromJsonArray(String raw) throws Exception {
+        JsonNode arr = objectMapper.readTree(raw);
+        if (!arr.isArray() || arr.isEmpty()) {
             return parseWorkHourColumnKeysFromDefaultJson();
         }
+        List<String> out = new ArrayList<>();
+        for (JsonNode n : arr) {
+            if (n != null && n.isTextual()) {
+                String s = n.asText().trim();
+                if (WORK_HOUR_EXPORT_ALLOWED_KEYS.contains(s)) {
+                    out.add(s);
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            return parseWorkHourColumnKeysFromDefaultJson();
+        }
+        return out;
     }
 
     private List<String> parseWorkHourColumnKeysFromDefaultJson() {
@@ -331,6 +606,52 @@ public class SystemSettingService {
         } catch (DateTimeParseException e) {
             return LocalTime.of(18, 0, 0);
         }
+    }
+
+    private String normalizeForumCommentPlaceholdersJson(String raw) {
+        if (raw == null || raw.isBlank()) {
+            raw = DEFAULT_FORUM_COMMENT_PLACEHOLDERS_JSON;
+        }
+        try {
+            JsonNode arr = objectMapper.readTree(raw);
+            if (!arr.isArray() || arr.isEmpty()) {
+                throw new BusinessException("forum.commentPlaceholders：须为非空 JSON 字符串数组");
+            }
+            List<String> out = new ArrayList<>();
+            for (JsonNode n : arr) {
+                if (n != null && n.isTextual()) {
+                    String s = n.asText().trim();
+                    if (!s.isEmpty() && s.length() <= 240) {
+                        out.add(s);
+                    }
+                }
+                if (out.size() >= 50) {
+                    break;
+                }
+            }
+            if (out.isEmpty()) {
+                throw new BusinessException("forum.commentPlaceholders：至少保留一条非空文案");
+            }
+            return objectMapper.writeValueAsString(out);
+        } catch (BusinessException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new BusinessException("forum.commentPlaceholders：须为合法 JSON 字符串数组");
+        }
+    }
+
+    private static String normalizeBooleanStringSetting(String raw, String keyLabel) {
+        if (raw == null || raw.isBlank()) {
+            return "true";
+        }
+        String s = raw.trim().toLowerCase();
+        if ("true".equals(s) || "1".equals(s) || "yes".equals(s) || "on".equals(s)) {
+            return "true";
+        }
+        if ("false".equals(s) || "0".equals(s) || "no".equals(s) || "off".equals(s)) {
+            return "false";
+        }
+        throw new BusinessException(keyLabel + "：须为 true / false（或 1 / 0）");
     }
 
     private static String normalizeAndValidateTime(String val) {

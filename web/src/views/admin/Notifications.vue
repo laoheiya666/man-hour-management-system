@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { storeToRefs } from 'pinia'
 import * as notificationsApi from '@/api/notifications'
 import { adminLinkLabel, adminNotificationLink, type AppNotification } from '@/api/notifications'
 import { normalizePage } from '@/utils/pageData'
+import { adminListRowSeq } from '@/utils/adminListSeq'
 import { useNotificationStore } from '@/stores/notification'
 
 const loading = ref(false)
@@ -41,6 +42,7 @@ async function goNotify(row: AppNotification) {
       await notificationsApi.markRead(row.id)
       await notificationStore.refreshUnreadCount()
       await loadTabCounts()
+      await load()
     } catch {
       /* 仍尝试跳转 */
     }
@@ -78,6 +80,31 @@ async function markRead(row: AppNotification) {
     await notificationStore.refreshUnreadCount()
   } catch {
     ElMessage.error('操作失败')
+  }
+}
+
+async function removeRow(row: AppNotification) {
+  try {
+    await ElMessageBox.confirm('确定要删除这条通知吗？删除后无法恢复。', '删除确认', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+      confirmButtonClass: 'el-button--danger',
+    })
+  } catch {
+    return
+  }
+  try {
+    await notificationsApi.deleteNotification(row.id)
+    ElMessage.success('已删除')
+    if (rows.value.length === 1 && page.current > 1) {
+      page.current -= 1
+    }
+    await load()
+    await loadTabCounts()
+    await notificationStore.refreshUnreadCount()
+  } catch {
+    ElMessage.error('删除失败')
   }
 }
 
@@ -158,7 +185,10 @@ async function markAllReadAll() {
     </el-radio-group>
 
     <el-table v-loading="loading" :data="rows" stripe empty-text="暂无通知">
-      <el-table-column prop="id" label="ID" width="80" />
+      <el-table-column label="序列" width="72" align="center">
+        <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
+      </el-table-column>
+      <el-table-column prop="id" label="通知ID" width="96" />
       <el-table-column label="标题" min-width="200">
         <template #default="{ row }">
           <div class="flex flex-col gap-0.5">
@@ -181,12 +211,15 @@ async function markAllReadAll() {
         </template>
       </el-table-column>
       <el-table-column prop="createdAt" label="时间" width="180" />
-      <el-table-column label="操作" width="240" fixed="right">
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
-          <el-button v-if="adminNotificationLink(row)" link type="primary" @click="goNotify(row)">
-            {{ adminLinkLabel(row) }}
-          </el-button>
-          <el-button v-if="!row.read" link type="primary" @click="markRead(row)">标为已读</el-button>
+          <div class="flex flex-wrap gap-1 items-center">
+            <el-button v-if="adminNotificationLink(row)" link type="primary" @click="goNotify(row)">
+              {{ adminLinkLabel(row) }}
+            </el-button>
+            <el-button v-if="!row.read" link type="primary" @click="markRead(row)">标为已读</el-button>
+            <el-button link type="danger" @click="removeRow(row)">删除</el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>

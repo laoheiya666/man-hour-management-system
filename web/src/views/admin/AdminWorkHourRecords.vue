@@ -2,10 +2,18 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowDown } from '@element-plus/icons-vue'
+import { QuillEditor } from '@vueup/vue-quill'
+import '@vueup/vue-quill/dist/vue-quill.snow.css'
+import type { UploadRequestOptions } from 'element-plus'
 import * as workHoursApi from '@/api/workHours'
 import type { WorkHourEntry, WorkHourListParams } from '@/api/workHours'
 import * as adjApi from '@/api/workHourAdjustments'
+import type { AdjustmentAttachment } from '@/api/workHourAdjustments'
+import { uploadFile } from '@/api/files'
 import { normalizePage } from '@/utils/pageData'
+import { adminListRowSeq } from '@/utils/adminListSeq'
+import { taskStatusLabel } from '@/utils/taskStatus'
+import NegotiationAttachmentsPanel from '@/components/adjustment/NegotiationAttachmentsPanel.vue'
 
 const loading = ref(false)
 const rows = ref<WorkHourEntry[]>([])
@@ -62,10 +70,6 @@ function fmtDt(s?: string | null) {
 }
 
 const displayRows = computed(() => rows.value)
-
-function rowSeq(index: number) {
-  return (page.current - 1) * page.size + index + 1
-}
 
 async function load() {
   loading.value = true
@@ -127,7 +131,13 @@ const editRemark = ref('')
 
 const adjOpen = ref(false)
 const adjSaving = ref(false)
-const adjForm = reactive({ taskId: undefined as number | undefined, newHours: 1 as number, reason: '' })
+const adjForm = reactive({ taskId: undefined as number | undefined, newHours: 1 as number })
+/** 发起调整弹窗内展示：任务名称、状态（来自当前行） */
+const adjTaskMeta = ref<{ title?: string | null; status?: string | null } | null>(null)
+const adjReasonOneLine = ref('')
+const adjReasonHtml = ref('')
+const adjAttachments = ref<AdjustmentAttachment[]>([])
+const adjAttachUploading = ref(false)
 
 const editingId = ref<number | null>(null)
 
@@ -147,9 +157,45 @@ function openEdit(row: WorkHourEntry) {
 
 function openAdjustment(row: WorkHourEntry) {
   adjForm.taskId = row.taskId
-  adjForm.newHours = Number(row.hours ?? 1)
-  adjForm.reason = ''
+  adjForm.newHours = Math.max(0.1, Number(row.hours ?? 1))
+  adjTaskMeta.value = { title: row.taskTitle, status: row.taskStatus ?? null }
+  adjReasonOneLine.value = ''
+  adjReasonHtml.value = ''
+  adjAttachments.value = []
   adjOpen.value = true
+}
+
+const adjTaskDisplayLine = computed(() => {
+  const id = adjForm.taskId
+  if (id == null) return '—'
+  const title = adjTaskMeta.value?.title?.trim() || '—'
+  const stRaw = adjTaskMeta.value?.status
+  const stLabel = stRaw ? taskStatusLabel(stRaw) : '—'
+  return `任务ID ${id} · ${title} · ${stLabel}`
+})
+
+function removeAdjAttach(i: number) {
+  adjAttachments.value.splice(i, 1)
+}
+
+async function handleAdjAttach(opt: UploadRequestOptions) {
+  adjAttachUploading.value = true
+  try {
+    const res = await uploadFile(opt.file as File)
+    if (res.url) {
+      adjAttachments.value.push({
+        url: res.url,
+        originalName: (opt.file as File).name,
+        objectKey: res.objectKey,
+      })
+      ElMessage.success('已上传')
+    }
+    opt.onSuccess?.(res as never)
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '上传失败')
+  } finally {
+    adjAttachUploading.value = false
+  }
 }
 
 async function submitAdj() {
@@ -157,8 +203,10 @@ async function submitAdj() {
     ElMessage.warning('缺少任务 ID')
     return
   }
-  if (!adjForm.reason.trim()) {
-    ElMessage.warning('请填写原因')
+  const html = adjReasonHtml.value || ''
+  const plain = adjReasonOneLine.value?.trim() || ''
+  if (!plain && (!html || html.replace(/<[^>]+>/g, '').replace(/&nbsp;/g, '').trim() === '')) {
+    ElMessage.warning('请填写说明（摘要或富文本至少一种）')
     return
   }
   adjSaving.value = true
@@ -166,9 +214,11 @@ async function submitAdj() {
     await adjApi.createAdjustment({
       taskId: adjForm.taskId,
       newHours: Number(adjForm.newHours),
-      reason: adjForm.reason.trim(),
+      reason: plain || undefined,
+      reasonHtml: html.trim() ? html : undefined,
+      attachmentsJson: adjAttachments.value.length > 0 ? JSON.stringify(adjAttachments.value) : undefined,
     })
-    ElMessage.success('已发起工时调整，请在「工时调整记录」中查看')
+    ElMessage.success('已发起工时调整，请在「工时协商中心」或通知中跟进')
     adjOpen.value = false
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '失败')
@@ -244,7 +294,7 @@ async function submitEditRemark() {
       <div class="flex flex-wrap gap-2 items-end">
         <el-input-number v-model="filters.userId" placeholder="员工ID" :min="1" class="!w-36" controls-position="right" />
         <el-input-number v-model="filters.taskId" placeholder="任务ID" :min="1" class="!w-36" controls-position="right" />
-        <el-input v-model="filters.taskTitle" placeholder="任务名称" clearable class="!w-40" @keyup.enter="searchWh" />
+        <el-input v-model="filters.taskTitle" placeholder="任务标题或ID" clearable class="!w-44" @keyup.enter="searchWh" />
         <el-input v-model="filters.projectTitle" placeholder="项目名称" clearable class="!w-40" @keyup.enter="searchWh" />
         <el-input v-model="filters.assigneeKeyword" placeholder="负责人(用户名)" clearable class="!w-44" @keyup.enter="searchWh" />
         <el-input-number v-model="filters.reworkRound" placeholder="打回次数" :min="0" class="!w-32" controls-position="right" />
@@ -287,13 +337,12 @@ async function submitEditRemark() {
     </div>
 
     <el-table v-loading="loading" :data="displayRows" stripe empty-text="暂无数据">
-      <el-table-column label="#" width="56">
-        <template #default="{ $index }">
-          {{ rowSeq($index) }}
-        </template>
+      <el-table-column label="序列" width="72" align="center">
+        <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
       </el-table-column>
+      <el-table-column prop="id" label="记录ID" width="88" />
       <el-table-column prop="taskId" label="任务ID" width="88" />
-      <el-table-column label="任务名称" min-width="140">
+      <el-table-column label="任务标题" min-width="140">
         <template #default="{ row }">
           <span class="truncate">{{ row.taskTitle || '—' }}</span>
         </template>
@@ -301,6 +350,34 @@ async function submitEditRemark() {
       <el-table-column label="项目名称" min-width="140">
         <template #default="{ row }">
           <span class="truncate">{{ row.projectTitle || '—' }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="初次工时（分配时）"
+        min-width="178"
+        header-cell-class-name="wh-th-nowrap"
+      >
+        <template #default="{ row }">
+          {{
+            row.stdWorkHourAssign != null && row.stdWorkHourAssign !== ''
+              ? row.stdWorkHourAssign
+              : '—'
+          }}
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="项目最后完成工时（实际结算）"
+        min-width="220"
+        header-cell-class-name="wh-th-nowrap"
+      >
+        <template #default="{ row }">
+          {{
+            row.projectSettlementWorkHours != null && row.projectSettlementWorkHours !== ''
+              ? row.projectSettlementWorkHours
+              : row.projectLastCompletedWorkHours != null && row.projectLastCompletedWorkHours !== ''
+                ? row.projectLastCompletedWorkHours
+                : '—'
+          }}
         </template>
       </el-table-column>
       <el-table-column label="项目创建时间" width="170">
@@ -318,12 +395,16 @@ async function submitEditRemark() {
           {{ row.assigneeLabel || '—' }}
         </template>
       </el-table-column>
-      <el-table-column label="打回次数" width="88">
+      <el-table-column label="返工次数" width="88">
         <template #default="{ row }">
           {{ row.reworkRound ?? 0 }}
         </template>
       </el-table-column>
-      <el-table-column prop="hours" label="工时(h)" width="88" />
+      <el-table-column label="本段入账工时(h)" min-width="138" header-cell-class-name="wh-th-nowrap">
+        <template #default="{ row }">
+          {{ row.initialWorkHours != null && row.initialWorkHours !== '' ? row.initialWorkHours : row.hours ?? '—' }}
+        </template>
+      </el-table-column>
       <el-table-column prop="remark" label="备注" min-width="120" show-overflow-tooltip />
       <el-table-column label="记录时间" width="170">
         <template #default="{ row }">
@@ -384,16 +465,50 @@ async function submitEditRemark() {
       </template>
     </el-dialog>
 
-    <el-dialog v-model="adjOpen" title="发起工时调整" width="480px" destroy-on-close>
+    <el-dialog v-model="adjOpen" title="发起工时调整" width="640px" destroy-on-close align-center>
+      <p class="text-xs text-slate-500 m-0 mb-3">
+        与「工时协商中心」一致：说明支持富文本与附件；双方同意后约定工时生效。若任务当前为<strong>已完成</strong>，确认后任务将回到<strong>进行中</strong>，<strong>工时记录中的入账小时数须等员工再次提交审核、管理员通过后</strong>才按新约定更新。
+      </p>
       <el-form label-position="top">
-        <el-form-item label="任务 ID" required>
-          <el-input-number v-model="adjForm.taskId" :min="1" class="!w-full" controls-position="right" disabled />
+        <el-form-item label="任务" required>
+          <el-input :model-value="adjTaskDisplayLine" readonly />
         </el-form-item>
         <el-form-item label="新工时（小时）" required>
-          <el-input-number v-model="adjForm.newHours" :min="0" :precision="2" class="!w-full" />
+          <el-input-number
+            v-model="adjForm.newHours"
+            :min="0.1"
+            :max="10000"
+            :precision="2"
+            :step="0.5"
+            class="!w-full"
+            controls-position="right"
+          />
         </el-form-item>
-        <el-form-item label="原因" required>
-          <el-input v-model="adjForm.reason" type="textarea" :rows="4" />
+        <el-form-item label="说明摘要（可选）">
+          <el-input v-model="adjReasonOneLine" type="textarea" :rows="2" placeholder="列表与通知摘抄" />
+        </el-form-item>
+        <el-form-item label="详细说明（富文本）" required>
+          <div class="negotiation-quill-host">
+            <QuillEditor
+              v-model:content="adjReasonHtml"
+              content-type="html"
+              theme="snow"
+              class="wh-quill negotiation-quill-editor-adj"
+            />
+          </div>
+        </el-form-item>
+        <el-form-item label="附件">
+          <div class="flex w-full min-w-0 flex-col gap-3">
+            <el-upload
+              :multiple="true"
+              :show-file-list="false"
+              :http-request="handleAdjAttach"
+              :disabled="adjAttachUploading"
+            >
+              <el-button type="primary" plain :loading="adjAttachUploading">上传文件</el-button>
+            </el-upload>
+            <NegotiationAttachmentsPanel :attachments="adjAttachments" @remove="removeAdjAttach" />
+          </div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -403,3 +518,36 @@ async function submitEditRemark() {
     </el-dialog>
   </div>
 </template>
+
+<style scoped>
+:deep(.wh-th-nowrap .cell) {
+  white-space: nowrap;
+}
+.negotiation-quill-host {
+  display: block;
+  width: 100%;
+  min-width: 0;
+}
+.negotiation-quill-editor-adj {
+  width: 100%;
+  min-height: 200px;
+}
+.negotiation-quill-host :deep(.ql-toolbar.ql-snow),
+.negotiation-quill-host :deep(.ql-container.ql-snow) {
+  display: block !important;
+  float: none !important;
+  width: 100% !important;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.negotiation-quill-host :deep(.ql-toolbar.ql-snow) {
+  border-radius: 8px 8px 0 0;
+  border-color: rgb(226 232 240);
+}
+.negotiation-quill-host :deep(.ql-container.ql-snow) {
+  min-height: 160px;
+  border-top: 0 !important;
+  border-radius: 0 0 8px 8px;
+  border-color: rgb(226 232 240);
+}
+</style>

@@ -29,6 +29,26 @@ public class RedisNotifyConfig {
             }
         };
         c.addMessageListener(listener, new ChannelTopic("wh:notify"));
+
+        MessageListener mandatoryListener = (Message message, byte[] pattern) -> {
+            String body = new String(message.getBody(), StandardCharsets.UTF_8);
+            try {
+                long uid = Long.parseLong(body.trim());
+                ws.sendToUser(uid, "{\"type\":\"mandatory_announcement\"}");
+            } catch (Exception ignored) {
+            }
+        };
+        c.addMessageListener(mandatoryListener, new ChannelTopic("wh:mandatory"));
+
+        MessageListener myTasksListener = (Message message, byte[] pattern) -> {
+            String body = new String(message.getBody(), StandardCharsets.UTF_8);
+            try {
+                long uid = Long.parseLong(body.trim());
+                ws.sendToUser(uid, "{\"type\":\"my_tasks\"}");
+            } catch (Exception ignored) {
+            }
+        };
+        c.addMessageListener(myTasksListener, new ChannelTopic("wh:my_tasks"));
         return c;
     }
 }

@@ -47,6 +47,11 @@ public class Task {
     /** 管理员打回时可选：下次审核通过按此工时入账（非空则优先于起止时间推算） */
     @TableField("pending_log_hours")
     private BigDecimal pendingLogHours;
+    /**
+     * 因「已完成任务 + 工时协商」重新打开后，下一次审核通过时应更新（而非新增）最后一条完工工时记录。
+     */
+    @TableField("negotiation_reopen_book_pending")
+    private Boolean negotiationReopenBookPending;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

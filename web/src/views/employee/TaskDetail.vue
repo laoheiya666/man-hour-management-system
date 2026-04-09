@@ -67,15 +67,14 @@ const showDelayApply = computed(() => {
   return true
 })
 
-function fmtStdHour(v: Task['stdWorkHour']) {
+function fmtStdHour(v: Task['stdWorkHour'] | null | undefined) {
   if (v === undefined || v === null || v === '') return '—'
-  return `${v} 小时（分配快照，仅供参考；实际入账以审核与打回约定为准）`
+  return `${v} 小时`
 }
 
-function pendingLogHoursNum(t: Task | null): number | null {
-  if (t == null || t.pendingLogHours === null || t.pendingLogHours === undefined || t.pendingLogHours === '') return null
-  const n = Number(t.pendingLogHours)
-  return Number.isFinite(n) ? n : null
+function fmtHourSimple(v: Task['negotiationBaselineHours'] | Task['initialWorkHours'] | null | undefined) {
+  if (v === undefined || v === null || v === '') return '—'
+  return `${v} 小时`
 }
 
 function fmtDateTime(s?: string | null) {
@@ -84,7 +83,7 @@ function fmtDateTime(s?: string | null) {
 }
 
 function downloadAttachment(row: TaskAttachmentVo) {
-  triggerFileDownload(resolveFileUrl(row.url), row.originalName || 'download')
+  triggerFileDownload(row.url || '', row.originalName || 'download', row.objectKey)
 }
 
 function taskPollSignature(t: Task | null) {
@@ -270,18 +269,12 @@ async function onDelayApply() {
 }
 
 async function onResume() {
-  const t = task.value
   try {
-    const ph = pendingLogHoursNum(t)
-    if (ph != null) {
-      await ElMessageBox.confirm(
-        `管理员已约定：您本轮返工在审核通过后将按 ${ph} 小时计入工时（覆盖按起止时间推算）。点「确定」即表示您已知晓并同意该工时约定，并将按打回说明继续交付。`,
-        '接受打回',
-        { type: 'warning' }
-      )
-    } else {
-      await ElMessageBox.confirm('确定接受打回并按新要求继续交付？', '接受打回', { type: 'warning' })
-    }
+    await ElMessageBox.confirm(
+      '确定接受打回并按新要求继续交付？实际入账工时以审核通过及工时协商中心的约定为准。',
+      '接受打回',
+      { type: 'warning' }
+    )
   } catch {
     return
   }
@@ -403,7 +396,7 @@ onBeforeUnmount(() => {
             {{ task.employeeTaskSeq ?? '—' }}
             <span class="text-xs text-slate-400 ml-2">您名下任务累计编号，非系统内部 id</span>
           </el-descriptions-item>
-          <el-descriptions-item label="标题" :span="1">
+          <el-descriptions-item label="任务标题" :span="1">
             <span class="font-medium text-[#0f172a]">{{ task.title }}</span>
           </el-descriptions-item>
           <el-descriptions-item label="状态">
@@ -411,12 +404,18 @@ onBeforeUnmount(() => {
               {{ taskStatusLabel(task.status) }}
             </el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="项目">{{ task.projectName ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="标准工时（分配快照）" :span="2">
+          <el-descriptions-item label="项目名称">{{ task.projectName ?? '—' }}</el-descriptions-item>
+          <el-descriptions-item label="初次工时（分配时）" :span="2">
             <div class="flex items-center gap-2 flex-wrap">
               <span>{{ fmtStdHour(task.stdWorkHour) }}</span>
-              <span class="text-xs text-slate-400">不影响实际入账；入账以审核通过时打回约定工时或起止时间推算为准。</span>
+              <span class="text-xs text-slate-400">任务下发时从项目锁定的工时；实际入账以审核通过与工时协商约定为准。</span>
             </div>
+          </el-descriptions-item>
+          <el-descriptions-item label="当前约定工时（协商后）">
+            {{ fmtHourSimple(task.negotiationBaselineHours) }}
+          </el-descriptions-item>
+          <el-descriptions-item label="项目最后完成工时（实际结算）">
+            {{ fmtHourSimple(task.projectSettlementWorkHours) }}
           </el-descriptions-item>
           <el-descriptions-item label="提交截止">
             <div class="flex flex-wrap items-center gap-3">
@@ -568,15 +567,6 @@ onBeforeUnmount(() => {
         class="wh-card p-6 border border-amber-100 bg-amber-50/30 shadow-sm"
       >
         <h3 class="text-base font-semibold text-amber-900 mb-2">任务已打回</h3>
-        <el-alert
-          v-if="pendingLogHoursNum(task) != null"
-          type="warning"
-          show-icon
-          :closable="false"
-          class="mb-3"
-          title="管理员已约定审核通过后的入账工时"
-          :description="`本轮返工在审核通过后将按 ${pendingLogHoursNum(task)} 小时计入（覆盖按起止时间推算）。点「接受」前请务必确认。`"
-        />
         <p class="text-sm text-amber-900/90 m-0 mb-4">
           请先在下方记录中查看打回说明。「接受」表示继续按新要求返工并进入填写交付；「驳回」可向管理员申请不接受当前安排（需管理员审批）。若管理员拒绝您的驳回申请，任务将回到「进行中」以便您继续提交。
         </p>

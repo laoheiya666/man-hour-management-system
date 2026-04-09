@@ -1,8 +1,10 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import * as annApi from '@/api/announcements'
 import type { AnnouncementRow } from '@/api/announcements'
+import AnnouncementAttachmentsView from '@/components/AnnouncementAttachmentsView.vue'
 import { stripHtml } from '@/utils/stripHtml'
 import { normalizePage } from '@/utils/pageData'
 
@@ -17,6 +19,9 @@ const detailOpen = ref(false)
 const detail = ref<AnnouncementRow | null>(null)
 const detailLoading = ref(false)
 const confirming = ref(false)
+
+const route = useRoute()
+const router = useRouter()
 
 async function load() {
   loading.value = true
@@ -40,7 +45,13 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(() => void load())
+
+watch(
+  () => route.query.id,
+  () => consumeAnnouncementsRouteQuery(),
+  { immediate: true }
+)
 
 let keywordDebounce: ReturnType<typeof setTimeout> | null = null
 watch(keyword, () => {
@@ -81,6 +92,37 @@ async function openDetail(row: AnnouncementRow) {
   } finally {
     detailLoading.value = false
   }
+}
+
+/** 通知中心「前往公告」：?id= 打开对应详情并清掉 query，避免刷新重复弹出 */
+async function openDetailFromQueryId(id: number) {
+  detailOpen.value = true
+  detailLoading.value = true
+  detail.value = null
+  try {
+    detail.value = await annApi.getAnnouncement(id, { withStats: true })
+    await annApi.recordAnnouncementView(id)
+    await load()
+    const q = { ...route.query } as Record<string, string | string[] | undefined>
+    delete q.id
+    await router.replace({ path: route.path, query: q })
+  } catch {
+    detailOpen.value = false
+    ElMessage.warning('公告不存在或已删除')
+    const q = { ...route.query } as Record<string, string | string[] | undefined>
+    delete q.id
+    await router.replace({ path: route.path, query: q })
+  } finally {
+    detailLoading.value = false
+  }
+}
+
+function consumeAnnouncementsRouteQuery() {
+  const raw = route.query.id
+  if (raw == null || raw === '') return
+  const id = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (!Number.isFinite(id) || id <= 0) return
+  void openDetailFromQueryId(id)
 }
 
 async function confirmReadCurrent() {
@@ -129,6 +171,7 @@ async function confirmReadCurrent() {
           <div class="flex flex-wrap items-center gap-2">
             <el-tag v-if="row.pinned" type="warning" size="small" effect="dark">置顶</el-tag>
             <el-tag v-if="row.mandatory" type="danger" size="small">必读</el-tag>
+            <el-tag v-if="row.attachments?.length" type="info" size="small" effect="plain">附件</el-tag>
             <span class="font-medium text-[#0f172a]">{{ row.title }}</span>
           </div>
         </template>
@@ -166,7 +209,7 @@ async function confirmReadCurrent() {
       />
     </div>
 
-    <el-dialog v-model="detailOpen" :title="detail?.title || '公告详情'" width="720px" destroy-on-close>
+    <el-dialog v-model="detailOpen" :title="detail?.title || '公告详情'" width="820px" destroy-on-close>
       <el-skeleton v-if="detailLoading" :rows="8" animated />
       <div v-else-if="detail" class="space-y-4">
         <div class="flex flex-wrap gap-2">
@@ -181,6 +224,7 @@ async function confirmReadCurrent() {
         <div class="rounded-xl border border-slate-100 bg-slate-50/80 p-4 max-h-[50vh] overflow-y-auto">
           <div class="ql-snow ql-editor border-0 p-0" v-html="detail.content" />
         </div>
+        <AnnouncementAttachmentsView :attachments="detail.attachments" />
         <div v-if="detail.mandatory && detail.requireConfirm !== false" class="flex flex-wrap gap-2">
           <el-button type="primary" :loading="confirming" @click="confirmReadCurrent">确认已读</el-button>
         </div>

@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import * as catApi from '@/api/projectCategories'
 import type { ProjectCategory } from '@/api/projectCategories'
 import { normalizePage } from '@/utils/pageData'
+import { adminListRowSeq } from '@/utils/adminListSeq'
 
 const loading = ref(false)
 const rows = ref<ProjectCategory[]>([])
@@ -131,7 +132,10 @@ async function remove(row: ProjectCategory) {
       默认含「其他项目」（标准工时 0，可勾选「其他」后在创建项目时自行填写工时）。分类用于新建项目时下拉选择与预填标准工时。
     </p>
     <el-table v-loading="loading" :data="rows" stripe empty-text="暂无数据">
-      <el-table-column prop="id" label="ID" width="72" />
+      <el-table-column label="序列" width="72" align="center">
+        <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
+      </el-table-column>
+      <el-table-column prop="id" label="分类ID" width="88" />
       <el-table-column prop="name" label="名称" min-width="140" />
       <el-table-column label="默认标准工时" width="120">
         <template #default="{ row }">{{ row.defaultStdHours ?? '—' }}</template>

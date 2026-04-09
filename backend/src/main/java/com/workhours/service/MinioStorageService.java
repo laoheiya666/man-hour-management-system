@@ -2,10 +2,14 @@ package com.workhours.service;
 
 import com.workhours.config.MinioProperties;
 import io.minio.BucketExistsArgs;
+import io.minio.GetObjectArgs;
+import io.minio.GetObjectResponse;
 import io.minio.GetPresignedObjectUrlArgs;
 import io.minio.MakeBucketArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.StatObjectArgs;
+import io.minio.StatObjectResponse;
 import lombok.RequiredArgsConstructor;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -16,6 +20,7 @@ import jakarta.annotation.PostConstruct;
 
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.UUID;
@@ -99,5 +104,22 @@ public class MinioStorageService {
     public String publicUrl(String objectKey) {
         String ep = props.getEndpoint().replaceAll("/$", "");
         return ep + "/" + props.getBucket() + "/" + objectKey;
+    }
+
+    /** 读取对象大小与类型（用于带 Content-Disposition 的代理下载）。 */
+    public StatObjectResponse statObject(String objectKey) throws Exception {
+        ensureBucketInternal();
+        return minioClient.statObject(
+                StatObjectArgs.builder().bucket(props.getBucket()).object(objectKey).build());
+    }
+
+    /** 将对象完整写入输出流（HTTP 代理下载；大文件由流式传输）。 */
+    public void streamObjectToOutputStream(String objectKey, OutputStream out) throws Exception {
+        ensureBucketInternal();
+        try (GetObjectResponse r =
+                     minioClient.getObject(
+                             GetObjectArgs.builder().bucket(props.getBucket()).object(objectKey).build())) {
+            r.transferTo(out);
+        }
     }
 }

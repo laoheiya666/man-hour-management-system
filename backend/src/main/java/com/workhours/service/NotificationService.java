@@ -39,6 +39,8 @@ public class NotificationService {
     public static final Set<String> FORUM_NOTIFICATION_TYPES = Set.of(
             "FORUM_COMMENT", "FORUM_REPLY", "FORUM_LIKE");
 
+    public static final String ANNOUNCEMENT = "ANNOUNCEMENT";
+
     public static final Set<String> EMPLOYEE_TASK_TAB_TYPES = employeeTaskTabTypes();
 
     /** 管理后台通知页「任务」Tab：审核、工时调整结果等 */
@@ -94,6 +96,16 @@ public class NotificationService {
         }
     }
 
+    /** 向所有员工（USER）各发一条通知（公告新建/更新等） */
+    @Transactional
+    public void notifyAllEmployees(String title, String content, String type, Long refId) {
+        List<User> employees = userMapper.selectList(
+                new LambdaQueryWrapper<User>().eq(User::getRole, Roles.USER));
+        for (User u : employees) {
+            notifyUser(u.getId(), title, content, type, refId);
+        }
+    }
+
     private Set<String> taskTypesForConsole(boolean adminConsole) {
         return adminConsole ? ADMIN_CONSOLE_TASK_TAB_TYPES : EMPLOYEE_TASK_TAB_TYPES;
     }
@@ -113,6 +125,48 @@ public class NotificationService {
             redisTemplate.convertAndSend("wh:notify", String.valueOf(userId));
         } else {
             wsSessionManager.sendToUser(userId, payload);
+        }
+        if (type != null
+                && (ADMIN_CONSOLE_TASK_TAB_TYPES.contains(type)
+                        || TASK_REF_NOTIFICATION_TYPES.contains(type)
+                        || "WH_ADJUST".equals(type)
+                        || "WH_ADJUST_DENIED".equals(type))) {
+            publishMyTasksStale(userId);
+        }
+    }
+
+    /**
+     * 推送 WebSocket：接收方若在「我的任务」页应重新拉取列表（与通知铃铛并列的独立消息，避免刷屏式的全量通知刷新假设）。
+     */
+    public void publishMyTasksStale(Long userId) {
+        if (userId == null) {
+            return;
+        }
+        String payload = "{\"type\":\"my_tasks\"}";
+        if (redisTemplate != null) {
+            redisTemplate.convertAndSend("wh:my_tasks", String.valueOf(userId));
+        } else {
+            wsSessionManager.sendToUser(userId, payload);
+        }
+    }
+
+    /**
+     * 必读公告新建/更新后推送 WebSocket，前端无需刷新即可重新校验 {@code /mandatory-check}。
+     */
+    public void publishMandatoryRecheck(Long userId) {
+        String payload = "{\"type\":\"mandatory_announcement\"}";
+        if (redisTemplate != null) {
+            redisTemplate.convertAndSend("wh:mandatory", String.valueOf(userId));
+        } else {
+            wsSessionManager.sendToUser(userId, payload);
+        }
+    }
+
+    /** 仅员工：管理端不强制弹出必读公告页 */
+    public void publishMandatoryRecheckForAllLoginUsers() {
+        List<User> users = userMapper.selectList(new LambdaQueryWrapper<User>().eq(User::getRole, Roles.USER));
+        for (User u : users) {
+            publishMandatoryRecheck(u.getId());
         }
     }
 
@@ -180,6 +234,19 @@ public class NotificationService {
         notificationMapper.updateById(n);
     }
 
+    /** 当前用户删除自己的一条通知 */
+    @Transactional
+    public boolean deleteForUser(Long userId, Long notificationId) {
+        if (notificationId == null) {
+            return false;
+        }
+        int n = notificationMapper.delete(
+                new LambdaQueryWrapper<Notification>()
+                        .eq(Notification::getId, notificationId)
+                        .eq(Notification::getUserId, userId));
+        return n > 0;
+    }
+
     @Transactional
     public int markReadAllForTaskRef(Long userId, Long taskId) {
         if (taskId == null) {
@@ -193,6 +260,24 @@ public class NotificationService {
                         .eq(Notification::getRefId, taskId)
                         .eq(Notification::getReadFlag, false)
                         .in(Notification::getType, TASK_REF_NOTIFICATION_TYPES));
+    }
+
+    /**
+     * 公告已「确认已读」（含必读页）时：将对应 ANNOUNCEMENT 通知一并标已读，避免铃铛仍显示未读。
+     */
+    @Transactional
+    public int markReadAllForAnnouncementRef(Long userId, Long announcementId) {
+        if (userId == null || announcementId == null) {
+            return 0;
+        }
+        return notificationMapper.update(
+                null,
+                new LambdaUpdateWrapper<Notification>()
+                        .set(Notification::getReadFlag, true)
+                        .eq(Notification::getUserId, userId)
+                        .eq(Notification::getRefId, announcementId)
+                        .eq(Notification::getReadFlag, false)
+                        .eq(Notification::getType, ANNOUNCEMENT));
     }
 
     /** 当前用户全部未读通知标为已读 */

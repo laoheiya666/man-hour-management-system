@@ -2,10 +2,14 @@
 import { onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { storeToRefs } from 'pinia'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import * as notificationsApi from '@/api/notifications'
 import type { AppNotification } from '@/api/notifications'
-import { FORUM_NOTIFICATION_TYPES, employeeNotificationLink } from '@/api/notifications'
+import {
+  ANNOUNCEMENT_NOTIFICATION_TYPE,
+  FORUM_NOTIFICATION_TYPES,
+  employeeNotificationLink,
+} from '@/api/notifications'
 import { normalizePage } from '@/utils/pageData'
 import { useNotificationStore } from '@/stores/notification'
 
@@ -22,9 +26,11 @@ const notificationStore = useNotificationStore()
 const { listRefreshTick } = storeToRefs(notificationStore)
 
 function notifyLinkLabel(n: AppNotification) {
-  if (n.type === 'WH_ADJUST') return '确认工时调整'
-  if (n.type === 'WH_ADJUST_DENIED') return '查看工时记录'
+  if (n.type === 'WH_ADJUST') return '前往待确认协商'
+  if (n.type === 'WH_ADJUST_DENIED') return '查看申请结果'
+  if (n.type === 'WH_ADJUST_DONE') return '查看工时调整'
   if (n.type && FORUM_NOTIFICATION_TYPES.has(n.type)) return '前往论坛'
+  if (n.type === ANNOUNCEMENT_NOTIFICATION_TYPE) return '前往公告'
   return '前往任务'
 }
 
@@ -79,9 +85,45 @@ async function markRead(row: AppNotification) {
   }
 }
 
+async function removeRow(row: AppNotification) {
+  try {
+    await ElMessageBox.confirm('确定要删除这条通知吗？删除后无法恢复。', '删除确认', {
+      confirmButtonText: '删除',
+      cancelButtonText: '取消',
+      type: 'warning',
+      confirmButtonClass: 'el-button--danger',
+    })
+  } catch {
+    return
+  }
+  try {
+    await notificationsApi.deleteNotification(row.id)
+    ElMessage.success('已删除')
+    if (rows.value.length === 1 && page.current > 1) {
+      page.current -= 1
+    }
+    await load()
+    await loadTabCounts()
+    await notificationStore.refreshUnreadCount()
+  } catch {
+    ElMessage.error('删除失败')
+  }
+}
+
 async function goNotify(row: AppNotification) {
   const p = employeeNotificationLink(row)
-  if (p) await router.push(p)
+  if (!p) return
+  if (!row.read) {
+    try {
+      await notificationsApi.markRead(row.id)
+      await notificationStore.refreshUnreadCount()
+      await loadTabCounts()
+      await load()
+    } catch {
+      /* 仍尝试跳转，避免网络问题阻拦查看待办 */
+    }
+  }
+  await router.push(p)
 }
 
 onMounted(() => {
@@ -175,13 +217,14 @@ async function markAllReadAll() {
           <el-tag :type="row.read ? 'info' : 'success'" effect="plain">{{ row.read ? '已读' : '未读' }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="260" fixed="right">
+      <el-table-column label="操作" width="300" fixed="right">
         <template #default="{ row }">
-          <div class="flex flex-wrap gap-1">
+          <div class="flex flex-wrap gap-1 items-center">
             <el-button v-if="employeeNotificationLink(row)" type="primary" link @click="goNotify(row)">
               {{ notifyLinkLabel(row) }}
             </el-button>
             <el-button v-if="showMarkRead(row)" link type="primary" @click="markRead(row)">标记已读</el-button>
+            <el-button link type="danger" @click="removeRow(row)">删除</el-button>
           </div>
         </template>
       </el-table-column>

@@ -4,9 +4,11 @@ import com.workhours.common.R;
 import com.workhours.service.AuthService;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import java.util.Map;
@@ -26,6 +28,13 @@ public class AuthController {
     @PostMapping("/register")
     public R<Map<String, Object>> register(@RequestBody RegisterBody body) {
         return R.ok(authService.register(body.getUsername(), body.getPassword()));
+    }
+
+    /** 注册前校验：全平台用户名唯一 */
+    @GetMapping("/username-available")
+    public R<Map<String, Object>> usernameAvailable(@RequestParam(required = false) String username) {
+        boolean ok = authService.isUsernameAvailable(username);
+        return R.ok(Map.of("available", ok));
     }
 
     @Data

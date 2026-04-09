@@ -20,6 +20,25 @@ const taskColorsDraft = ref<Record<string, string>>({ ...DEFAULT_TASK_STATUS_UI.
 const assignColorsDraft = ref<Record<string, string>>({ ...DEFAULT_PROJECT_ASSIGNMENT_UI.colors })
 
 const whExportKeys = ref<string[]>([])
+/** 管理端导出简版 Excel 是否附带汇总 */
+const whExportSummarySimpleEnabled = ref(true)
+/** 管理端导出完整版 Excel 是否附带汇总 */
+const whExportSummaryFullEnabled = ref(true)
+
+/** 论坛评论框占位：一行一条文案（保存时写成 JSON 数组） */
+const forumCommentPlaceholderLines = ref('')
+
+const DEFAULT_FORUM_PLACEHOLDER_LINES =
+  '轻轻敲醒沉睡的心灵，让我看看你的点评\n' +
+  '哎呦，不错哦，发条评论吧\n' +
+  '有话好好说，评论区见真章\n' +
+  '理性讨论，友善发言\n' +
+  '留下你的想法，一起交流\n' +
+  '别急，先把观点说清楚\n' +
+  '点个赞不够？再说两句\n' +
+  '来都来了，评论一句再走\n' +
+  '你的看法，大家都想听\n' +
+  '好帖配好评论，等你来补全'
 
 const dragFromIndex = ref<number | null>(null)
 const displayStore = useDisplaySettingsStore()
@@ -56,7 +75,54 @@ function parseAssignFromSettingsJson(raw: string) {
 }
 
 function defaultWhExportKeys(): string[] {
-  return ['seq', 'taskId', 'taskTitle', 'projectTitle', 'projectCreatedAt', 'taskAssignedAt', 'assignee', 'reworkCount', 'hours']
+  return [
+    'seq',
+    'taskId',
+    'taskTitle',
+    'projectTitle',
+    'stdWorkHourAssign',
+    'negotiationBaselineHours',
+    'projectSettlementWorkHours',
+    'projectCreatedAt',
+    'taskAssignedAt',
+    'assignee',
+    'reworkCount',
+    'initialWorkHours',
+    'remark',
+  ]
+}
+
+function loadForumPlaceholderLinesFromSettings(raw: string) {
+  if (!raw?.trim()) {
+    forumCommentPlaceholderLines.value = DEFAULT_FORUM_PLACEHOLDER_LINES
+    return
+  }
+  try {
+    const arr = JSON.parse(raw) as unknown
+    if (Array.isArray(arr) && arr.length) {
+      const lines = arr.filter((x) => typeof x === 'string').map((s) => String(s).trim()).filter(Boolean)
+      if (lines.length) {
+        forumCommentPlaceholderLines.value = lines.join('\n')
+        return
+      }
+    }
+  } catch {
+    /* fallback */
+  }
+  forumCommentPlaceholderLines.value = DEFAULT_FORUM_PLACEHOLDER_LINES
+}
+
+function forumPlaceholderLinesToJson(): string {
+  let lines = forumCommentPlaceholderLines.value
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean)
+  if (!lines.length) {
+    lines = DEFAULT_FORUM_PLACEHOLDER_LINES.split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+  }
+  return JSON.stringify(lines)
 }
 
 function parseWhExportKeys(raw: string) {
@@ -81,6 +147,13 @@ async function load() {
     parseTaskUiFromSettingsJson(m[SYSTEM_SETTING_KEYS.taskStatusUi] || '')
     parseAssignFromSettingsJson(m[SYSTEM_SETTING_KEYS.projectAssignmentUi] || '')
     whExportKeys.value = parseWhExportKeys(m[SYSTEM_SETTING_KEYS.workHourSimpleExportColumns] || '')
+    const sumSimple = m[SYSTEM_SETTING_KEYS.workHourExportSummary]
+    whExportSummarySimpleEnabled.value =
+      sumSimple == null || sumSimple === '' || sumSimple === 'true' || sumSimple === '1'
+    const sumFull = m[SYSTEM_SETTING_KEYS.workHourExportSummaryFull]
+    whExportSummaryFullEnabled.value =
+      sumFull == null || sumFull === '' || sumFull === 'true' || sumFull === '1'
+    loadForumPlaceholderLinesFromSettings(m[SYSTEM_SETTING_KEYS.forumCommentPlaceholders] || '')
   } catch {
     ElMessage.warning('无法加载系统设置')
   } finally {
@@ -107,6 +180,9 @@ async function save() {
       [SYSTEM_SETTING_KEYS.taskStatusUi]: taskStatusPayload,
       [SYSTEM_SETTING_KEYS.projectAssignmentUi]: assignPayload,
       [SYSTEM_SETTING_KEYS.workHourSimpleExportColumns]: JSON.stringify(whExportKeys.value),
+      [SYSTEM_SETTING_KEYS.workHourExportSummary]: whExportSummarySimpleEnabled.value ? 'true' : 'false',
+      [SYSTEM_SETTING_KEYS.workHourExportSummaryFull]: whExportSummaryFullEnabled.value ? 'true' : 'false',
+      [SYSTEM_SETTING_KEYS.forumCommentPlaceholders]: forumPlaceholderLinesToJson(),
     })
     ElMessage.success('已保存')
     await load()
@@ -228,13 +304,27 @@ onMounted(load)
           <h3 class="text-base font-semibold text-[#0f172a] m-0">工时导出（简版列）</h3>
         </div>
         <p class="text-sm text-slate-500 mb-4">
-          管理端「工时记录」导出 Excel 选择<strong>简版</strong>时，仅输出此处勾选的列（完整版始终包含全部列）。
+          此处为<strong>管理端</strong>「工时记录」导出 Excel
+          <strong>简版</strong>的默认列（完整版始终包含全部列）。<strong>员工端</strong>「我的工时」简版导出在个人资料中单独勾选，可选字段与这里<strong>无关</strong>。
         </p>
         <el-checkbox-group v-model="whExportKeys" class="flex flex-wrap gap-x-4 gap-y-2">
           <el-checkbox v-for="o in WORK_HOUR_EXPORT_FIELD_OPTIONS" :key="o.key" :label="o.key">
             {{ o.label }}
           </el-checkbox>
         </el-checkbox-group>
+        <div class="mt-4 space-y-3 rounded-lg border border-slate-100 bg-slate-50/80 px-4 py-3">
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <span class="text-sm text-slate-700">导出 Excel（简版）附带顶部汇总统计</span>
+            <el-switch v-model="whExportSummarySimpleEnabled" active-text="开启" inactive-text="关闭" />
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <span class="text-sm text-slate-700">导出 Excel（完整版）附带顶部汇总统计</span>
+            <el-switch v-model="whExportSummaryFullEnabled" active-text="开启" inactive-text="关闭" />
+          </div>
+        </div>
+        <p class="text-xs text-slate-500 mt-2 m-0">
+          仅影响<strong>管理员</strong>在「工时记录」页的导出；简版与完整版可分别开关。<strong>员工</strong>在「个人资料」中设置本人的「我的工时」导出汇总，与此处无关。
+        </p>
       </div>
 
       <div class="border-t border-slate-100 pt-8">
@@ -262,6 +352,27 @@ onMounted(load)
         </div>
       </div>
 
+      <div class="border-t border-slate-100 pt-8">
+        <div class="flex items-center gap-2 mb-2">
+          <span
+            class="inline-flex h-8 w-8 rounded-lg bg-cyan-500/15 text-cyan-700 items-center justify-center text-sm font-bold"
+          >
+            评
+          </span>
+          <h3 class="text-base font-semibold text-[#0f172a] m-0">论坛评论占位提示</h3>
+        </div>
+        <p class="text-sm text-slate-500 mb-3">
+          帖子详情页评论输入框会<strong>随机</strong>展示其中一条作为占位符（发送成功后会切换另一条）。每行一条文案，保存时存为 JSON 数组。
+        </p>
+        <el-input
+          v-model="forumCommentPlaceholderLines"
+          type="textarea"
+          :rows="10"
+          class="max-w-2xl font-sans"
+          placeholder="每行一条提示语"
+        />
+      </div>
+
       <div class="border-t border-slate-100 pt-6">
         <el-form-item label="配置键（只读参考）" class="!mb-0 max-w-2xl">
           <div class="space-y-2 text-xs font-mono text-slate-600 bg-slate-50 rounded-lg p-3 border">
@@ -269,6 +380,9 @@ onMounted(load)
             <div>{{ SYSTEM_SETTING_KEYS.taskStatusUi }}</div>
             <div>{{ SYSTEM_SETTING_KEYS.projectAssignmentUi }}</div>
             <div>{{ SYSTEM_SETTING_KEYS.workHourSimpleExportColumns }}</div>
+            <div>{{ SYSTEM_SETTING_KEYS.workHourExportSummary }}</div>
+            <div>{{ SYSTEM_SETTING_KEYS.workHourExportSummaryFull }}</div>
+            <div>{{ SYSTEM_SETTING_KEYS.forumCommentPlaceholders }}</div>
           </div>
         </el-form-item>
         <div class="flex flex-wrap gap-3 mt-6">

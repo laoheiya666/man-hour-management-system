@@ -9,7 +9,7 @@
       <text class="value sm">{{ task.employeeTaskSeq ?? '—' }}</text>
       <text class="label">项目</text>
       <text class="value sm">{{ task.projectName || '—' }}</text>
-      <text v-if="task.stdWorkHour != null && task.stdWorkHour !== ''" class="label">标准工时（分配锁定）</text>
+      <text v-if="task.stdWorkHour != null && task.stdWorkHour !== ''" class="label">初次工时（分配时）</text>
       <text v-if="task.stdWorkHour != null && task.stdWorkHour !== ''" class="value sm">{{ task.stdWorkHour }} 小时</text>
       <text v-if="task.submitDeadline" class="label">提交截止</text>
       <text v-if="task.submitDeadline" class="desc">{{ fmtTime(task.submitDeadline) }}</text>

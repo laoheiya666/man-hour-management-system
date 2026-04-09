@@ -26,5 +26,8 @@ public class Announcement {
     /** 必读时是否必须点「确认已读」才视为完成（否则计入浏览即视为已读） */
     @TableField("require_confirm")
     private Boolean requireConfirm;
+    /** 附件 JSON 数组，元素含 name、objectKey、url、hash */
+    @TableField("attachments_json")
+    private String attachmentsJson;
     private LocalDateTime updateTime;
 }

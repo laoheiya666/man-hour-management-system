@@ -10,7 +10,7 @@
         :class="{ adjHot: highlightAdjId === row.id }"
       >
         <text class="adj-main">
-          任务 #{{ row.taskId }}：{{ row.oldHours }} → {{ row.newHours }} 小时
+          {{ row.taskTitle || '任务' }}（ID {{ row.taskId }}）：{{ row.oldHours }} → {{ row.newHours }} 小时
         </text>
         <text v-if="row.reason" class="adj-reason">{{ row.reason }}</text>
         <view class="adj-btns">
@@ -87,9 +87,30 @@ async function loadPending() {
 }
 
 async function onRespond(row, ok) {
+  if (!ok) {
+    uni.showModal({
+      title: '拒绝原因',
+      editable: true,
+      placeholderText: '请填写原因（必填，可与 WEB 端富文本对应为纯文本）',
+      success: async (res) => {
+        if (!res.confirm) return
+        const reason = (res.content || '').trim()
+        if (!reason) {
+          uni.showToast({ title: '请填写拒绝原因', icon: 'none' })
+          return
+        }
+        await doRespond(row, false, reason, undefined)
+      },
+    })
+    return
+  }
+  await doRespond(row, true)
+}
+
+async function doRespond(row, ok, rejectReason, rejectReasonHtml) {
   busyAdj.value = `${row.id}-${ok ? 'y' : 'n'}`
   try {
-    await respondAdjustment(row.id, ok)
+    await respondAdjustment(row.id, ok, rejectReason, rejectReasonHtml)
     uni.showToast({ title: ok ? '已确认' : '已拒绝', icon: 'success' })
     await loadPending()
   } catch (e) {

@@ -1,76 +1,108 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { RouterLink } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import * as workHoursApi from '@/api/workHours'
 import type { WorkHourEntry } from '@/api/workHours'
-import * as adjApi from '@/api/workHourAdjustments'
-import type { WorkHourAdjustmentRow } from '@/api/workHourAdjustments'
 import { normalizePage } from '@/utils/pageData'
+import { useUiPreferencesStore } from '@/stores/uiPreferences'
 
-const router = useRouter()
+const uiPrefs = useUiPreferencesStore()
+
+const FILTER_DEBOUNCE_MS = 400
+let filterDebounceTimer: ReturnType<typeof setTimeout> | null = null
+function scheduleFilterReload() {
+  if (filterDebounceTimer != null) clearTimeout(filterDebounceTimer)
+  filterDebounceTimer = setTimeout(() => {
+    filterDebounceTimer = null
+    page.current = 1
+    void load()
+  }, FILTER_DEBOUNCE_MS)
+}
 
 const loading = ref(false)
+const exporting = ref(false)
 const rows = ref<WorkHourEntry[]>([])
 const total = ref(0)
-const page = reactive({ current: 1, size: 10 })
+const page = reactive({ current: 1, size: 20 })
+
 const keyword = ref('')
+const taskTitle = ref('')
+const projectTitle = ref('')
 const dateRange = ref<string[]>([])
+const hoursMin = ref<number | undefined>(undefined)
+const hoursMax = ref<number | undefined>(undefined)
+const reworkRound = ref<number | undefined>(undefined)
+const remarkOnly = ref('')
+const filteredSumHours = ref<number | string | null>(null)
+const filteredSumRework = ref(0)
 
-const reqLoading = ref(false)
-const reqRows = ref<WorkHourAdjustmentRow[]>([])
-const reqTotal = ref(0)
-const reqPage = reactive({ current: 1, size: 10 })
+function formatAggHours(v: number | string | null | undefined): string {
+  if (v == null || v === '') return '0'
+  const n = typeof v === 'number' ? v : Number(String(v).replace(/,/g, ''))
+  if (!Number.isFinite(n)) return '0'
+  return Number.isInteger(n) ? String(n) : String(n)
+}
 
-const reqDialog = ref(false)
-const reqSaving = ref(false)
-const reqForm = reactive({ taskId: undefined as number | undefined, newHours: 1, reason: '' })
+const sumLineText = computed(() => {
+  return `入账工时合计 ${formatAggHours(filteredSumHours.value)} h · 返工次数合计 ${filteredSumRework.value}`
+})
+
+function buildListParams() {
+  const [from, to] = dateRange.value && dateRange.value.length === 2 ? dateRange.value : [undefined, undefined]
+  return {
+    page: page.current,
+    size: page.size,
+    keyword: keyword.value?.trim() || undefined,
+    taskTitle: taskTitle.value?.trim() || undefined,
+    projectTitle: projectTitle.value?.trim() || undefined,
+    createdFrom: from,
+    createdTo: to,
+    hoursMin: hoursMin.value,
+    hoursMax: hoursMax.value,
+    reworkRound: reworkRound.value,
+    remark: remarkOnly.value?.trim() || undefined,
+  }
+}
 
 async function load() {
   loading.value = true
   try {
-    const [from, to] = dateRange.value && dateRange.value.length === 2 ? dateRange.value : [undefined, undefined]
-    const data = await workHoursApi.listWorkHours({
-      page: page.current,
-      size: page.size,
-      keyword: keyword.value || undefined,
-      createdFrom: from,
-      createdTo: to,
-    })
+    const data = await workHoursApi.listWorkHours(buildListParams())
     const n = normalizePage<WorkHourEntry>(data as never)
     rows.value = n.rows
     total.value = n.total
+    const ext = data as workHoursApi.WorkHourListResponse
+    filteredSumHours.value = ext?.filteredSumHours ?? null
+    filteredSumRework.value =
+      ext?.filteredSumRework != null && Number.isFinite(Number(ext.filteredSumRework))
+        ? Number(ext.filteredSumRework)
+        : 0
   } catch {
     rows.value = []
     total.value = 0
+    filteredSumHours.value = null
+    filteredSumRework.value = 0
     ElMessage.warning('无法加载工时记录')
   } finally {
     loading.value = false
   }
 }
 
-async function loadRequests() {
-  reqLoading.value = true
-  try {
-    const data = await adjApi.listMyAdjustmentRequests({
-      page: reqPage.current,
-      size: reqPage.size,
-    })
-    const n = normalizePage<WorkHourAdjustmentRow>(data as never)
-    reqRows.value = n.rows
-    reqTotal.value = n.total
-  } catch {
-    reqRows.value = []
-    reqTotal.value = 0
-    ElMessage.warning('无法加载工时修改申请')
-  } finally {
-    reqLoading.value = false
-  }
-}
-
 onMounted(() => {
+  uiPrefs.loadFromStorage()
   void load()
-  void loadRequests()
+})
+
+watch(
+  [keyword, taskTitle, projectTitle, remarkOnly, hoursMin, hoursMax, reworkRound, dateRange],
+  () => {
+    scheduleFilterReload()
+  },
+)
+
+onUnmounted(() => {
+  if (filterDebounceTimer != null) clearTimeout(filterDebounceTimer)
 })
 
 function onPageChange(p: number) {
@@ -89,188 +121,181 @@ function searchWh() {
   void load()
 }
 
-function onReqPageChange(p: number) {
-  reqPage.current = p
-  void loadRequests()
-}
-
-function onReqSizeChange(s: number) {
-  reqPage.size = s
-  reqPage.current = 1
-  void loadRequests()
-}
-
-function openRequestDialog() {
-  reqForm.taskId = undefined
-  reqForm.newHours = 1
-  reqForm.reason = ''
-  reqDialog.value = true
-}
-
-async function submitRequest() {
-  if (!reqForm.taskId) {
-    ElMessage.warning('请填写任务 ID')
-    return
-  }
-  if (!reqForm.reason.trim()) {
-    ElMessage.warning('请填写申请原因')
-    return
-  }
-  reqSaving.value = true
+async function exportMy(mode: 'full' | 'simple') {
+  exporting.value = true
   try {
-    await adjApi.createEmployeeAdjustmentRequest({
-      taskId: reqForm.taskId,
-      newHours: Number(reqForm.newHours),
-      reason: reqForm.reason.trim(),
+    const p = buildListParams()
+    await workHoursApi.downloadMyWorkHoursExport({
+      mode,
+      ...p,
+      page: undefined,
+      size: undefined,
     })
-    ElMessage.success('已提交申请，请等待管理员审批')
-    reqDialog.value = false
-    reqPage.current = 1
-    await loadRequests()
+    ElMessage.success('已开始下载')
   } catch (e) {
-    ElMessage.error(e instanceof Error ? e.message : '提交失败')
+    ElMessage.error(e instanceof Error ? e.message : '导出失败')
   } finally {
-    reqSaving.value = false
+    exporting.value = false
   }
-}
-
-function reqStatusLabel(v: string | undefined) {
-  const m: Record<string, string> = {
-    PENDING_ADMIN: '待管理员审批',
-    PENDING: '待我确认',
-    CONFIRMED: '已生效',
-    REJECTED: '我已拒绝',
-    ADMIN_DECLINED: '管理员已驳回',
-  }
-  return (v && m[v]) || v || '—'
-}
-
-function goConfirmAdjustment(row: WorkHourAdjustmentRow) {
-  void router.push(`/employee/submit?adjustment=${row.id}`)
 }
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div class="wh-card p-6">
-      <h2 class="text-lg font-semibold text-[#0f172a] m-0 mb-2">我的工时记录</h2>
-      <p class="text-xs text-slate-500 m-0 mb-4">
-        列表仅展示当前登录账号的工时；数据来自任务审核等环节自动落库的记录。
-      </p>
-      <div class="flex flex-wrap gap-2 mb-4 items-end">
-        <el-input v-model="keyword" placeholder="备注关键字" clearable class="!w-48" @keyup.enter="searchWh" />
-        <el-date-picker
-          v-model="dateRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="记录起"
-          end-placeholder="记录止"
-          value-format="YYYY-MM-DD"
-          class="!w-[260px]"
-        />
-        <el-button type="primary" @click="searchWh">查询</el-button>
-      </div>
-      <el-table v-loading="loading" :data="rows" stripe empty-text="暂无工时记录">
-        <el-table-column prop="id" label="ID" width="72" />
-        <el-table-column label="任务" min-width="200">
-          <template #default="{ row }">
-            <div class="truncate">{{ row.taskTitle || '—' }}</div>
-            <span class="text-slate-400 text-xs">#{{ row.taskId }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="workDate" label="日期" width="180" />
-        <el-table-column prop="hours" label="工时(h)" width="100" />
-        <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip />
-      </el-table>
-      <div class="flex justify-end mt-4">
-        <el-pagination
-          background
-          layout="total, sizes, prev, pager, next"
-          :total="total"
-          :page-size="page.size"
-          :current-page="page.current"
-          :page-sizes="[10, 20, 50, 100]"
-          @current-change="onPageChange"
-          @size-change="onSizeChange"
-        />
-      </div>
+  <div class="wh-card p-6">
+    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1 mb-2">
+      <h2 class="text-lg font-semibold text-[#0f172a] m-0">我的工时记录</h2>
+      <span
+        class="text-[11px] text-slate-500 leading-snug max-w-[min(520px,100%)]"
+        title="基于当前筛选条件，对全部匹配记录（非仅本页）汇总。返工次数与表格列一致，同一任务多条记录时会重复计入该任务的轮次。"
+      >
+        当前筛选：{{ sumLineText }}
+      </span>
     </div>
-
-    <div class="wh-card p-6">
-      <div class="flex flex-wrap items-center justify-between gap-3 mb-2">
-        <h2 class="text-lg font-semibold text-[#0f172a] m-0">我的工时修改申请</h2>
-        <el-button type="primary" @click="openRequestDialog">申请修改工时</el-button>
-      </div>
-      <p class="text-xs text-slate-500 m-0 mb-4">
-        仅支持对<strong>已完成</strong>且已有工时记录的任务发起修改；提交后由管理员审批，通过后请在「任务提交 / 待确认工时调整」中确认；也可从通知跳转。
-      </p>
-      <el-table v-loading="reqLoading" :data="reqRows" stripe empty-text="暂无申请记录">
-        <el-table-column prop="id" label="ID" width="72" />
-        <el-table-column prop="taskId" label="任务ID" width="88" />
-        <el-table-column label="原→新工时" min-width="120">
-          <template #default="{ row }">
-            {{ row.oldHours ?? '—' }}h → {{ row.newHours ?? '—' }}h
-          </template>
-        </el-table-column>
-        <el-table-column prop="reason" label="原因" min-width="160" show-overflow-tooltip />
-        <el-table-column label="状态" width="132">
-          <template #default="{ row }">
-            {{ reqStatusLabel(row.status) }}
-          </template>
-        </el-table-column>
-        <el-table-column prop="createdAt" label="申请时间" width="180" />
-        <el-table-column label="操作" width="120" fixed="right">
-          <template #default="{ row }">
-            <el-button
-              v-if="row.status === 'PENDING'"
-              type="primary"
-              link
-              @click="goConfirmAdjustment(row)"
-            >
-              去确认
-            </el-button>
-            <span v-else class="text-slate-400 text-xs">—</span>
-          </template>
-        </el-table-column>
-      </el-table>
-      <div class="flex justify-end mt-4">
-        <el-pagination
-          background
-          layout="total, sizes, prev, pager, next"
-          :total="reqTotal"
-          :page-size="reqPage.size"
-          :current-page="reqPage.current"
-          :page-sizes="[10, 20, 50, 100]"
-          @current-change="onReqPageChange"
-          @size-change="onReqSizeChange"
-        />
-      </div>
+    <p class="text-xs text-slate-500 m-0 mb-4">
+      列表仅展示当前登录账号的工时；数据来自任务审核等环节自动落库的记录。若需与管理员协商变更入账工时（含进行中/待审核/已完成等阶段），请前往
+      <RouterLink to="/employee/work-hour-negotiation" class="text-indigo-600 font-medium">工时协商中心</RouterLink>。
+      简版导出列、是否显示导出按钮可在
+      <RouterLink to="/employee/profile" class="text-indigo-600 font-medium">个人资料</RouterLink>
+      中勾选；下方筛选条件变更后约 {{ FILTER_DEBOUNCE_MS / 1000 }}s 自动查询。
+    </p>
+    <div class="flex flex-wrap gap-2 mb-2 items-end">
+      <el-input v-model="keyword" placeholder="备注/综合（含任务ID）" clearable class="!w-48" @keyup.enter="searchWh" />
+      <el-input v-model="taskTitle" placeholder="任务标题或ID" clearable class="!w-40" @keyup.enter="searchWh" />
+      <el-input v-model="projectTitle" placeholder="项目名称" clearable class="!w-36" @keyup.enter="searchWh" />
+      <el-input v-model="remarkOnly" placeholder="备注精确" clearable class="!w-32" @keyup.enter="searchWh" />
+      <el-input-number
+        v-model="hoursMin"
+        placeholder="工时≥"
+        :min="0"
+        :precision="2"
+        :step="0.5"
+        controls-position="right"
+        class="!w-[120px]"
+      />
+      <el-input-number
+        v-model="hoursMax"
+        placeholder="工时≤"
+        :min="0"
+        :precision="2"
+        :step="0.5"
+        controls-position="right"
+        class="!w-[120px]"
+      />
+      <el-input-number
+        v-model="reworkRound"
+        placeholder="返工轮次"
+        :min="0"
+        :precision="0"
+        controls-position="right"
+        class="!min-w-[158px] !w-[158px]"
+      />
+      <el-date-picker
+        v-model="dateRange"
+        type="daterange"
+        range-separator="至"
+        start-placeholder="记录起"
+        end-placeholder="记录止"
+        value-format="YYYY-MM-DD"
+        class="!w-[260px]"
+      />
+      <el-button type="primary" @click="searchWh">立即查询</el-button>
     </div>
-
-    <el-dialog v-model="reqDialog" title="申请修改工时" width="520px" destroy-on-close>
-      <el-form label-position="top">
-        <el-form-item label="任务 ID（须为已完成且已有工时）" required>
-          <el-input-number v-model="reqForm.taskId" :min="1" class="!w-full" controls-position="right" />
-        </el-form-item>
-        <el-form-item label="希望调整后的工时（小时）" required>
-          <el-input-number
-            v-model="reqForm.newHours"
-            :min="0.1"
-            :max="1000"
-            :precision="2"
-            :step="0.5"
-            class="!w-full"
-            controls-position="right"
-          />
-        </el-form-item>
-        <el-form-item label="原因说明" required>
-          <el-input v-model="reqForm.reason" type="textarea" :rows="4" placeholder="请说明修改工时的原因" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <el-button @click="reqDialog = false">取消</el-button>
-        <el-button type="primary" :loading="reqSaving" @click="submitRequest">提交申请</el-button>
-      </template>
-    </el-dialog>
+    <div v-if="uiPrefs.workHourExportSimpleButtonEnabled || uiPrefs.workHourExportFullButtonEnabled" class="flex flex-wrap gap-2 mb-4 items-center">
+      <el-button
+        v-if="uiPrefs.workHourExportSimpleButtonEnabled"
+        type="success"
+        plain
+        :loading="exporting"
+        @click="exportMy('simple')"
+      >
+        导出 Excel（简版）
+      </el-button>
+      <el-button
+        v-if="uiPrefs.workHourExportFullButtonEnabled"
+        type="success"
+        :loading="exporting"
+        @click="exportMy('full')"
+      >
+        导出 Excel（完整版）
+      </el-button>
+    </div>
+    <p v-else class="text-xs text-amber-700 mb-4 m-0">
+      已在个人资料中关闭全部导出按钮；需要导出请到
+      <RouterLink to="/employee/profile" class="text-indigo-600 font-medium">个人资料</RouterLink>
+      重新勾选。
+    </p>
+    <el-table v-loading="loading" :data="rows" stripe empty-text="暂无工时记录">
+      <el-table-column prop="id" label="ID" width="72" />
+      <el-table-column label="任务标题" min-width="180">
+        <template #default="{ row }">
+          <div class="truncate">{{ row.taskTitle || '—' }}</div>
+          <span class="text-slate-400 text-xs">任务ID {{ row.taskId }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column label="项目名称" min-width="160" show-overflow-tooltip>
+        <template #default="{ row }">
+          <div class="truncate">{{ row.projectTitle || '—' }}</div>
+          <span v-if="row.projectId != null" class="text-slate-400 text-xs">项目ID {{ row.projectId }}</span>
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="初次工时（分配时）"
+        min-width="178"
+        header-cell-class-name="wh-th-nowrap"
+      >
+        <template #default="{ row }">
+          {{
+            row.stdWorkHourAssign != null && row.stdWorkHourAssign !== ''
+              ? row.stdWorkHourAssign
+              : '—'
+          }}
+        </template>
+      </el-table-column>
+      <el-table-column
+        label="项目最后完成工时（实际结算）"
+        min-width="220"
+        header-cell-class-name="wh-th-nowrap"
+      >
+        <template #default="{ row }">
+          {{
+            row.projectSettlementWorkHours != null && row.projectSettlementWorkHours !== ''
+              ? row.projectSettlementWorkHours
+              : row.projectLastCompletedWorkHours != null && row.projectLastCompletedWorkHours !== ''
+                ? row.projectLastCompletedWorkHours
+                : '—'
+          }}
+        </template>
+      </el-table-column>
+      <el-table-column prop="workDate" label="日期" width="180" />
+      <el-table-column label="本段入账工时(h)" min-width="138" header-cell-class-name="wh-th-nowrap">
+        <template #default="{ row }">
+          {{ row.initialWorkHours != null && row.initialWorkHours !== '' ? row.initialWorkHours : row.hours ?? '—' }}
+        </template>
+      </el-table-column>
+      <el-table-column label="返工次数" width="88">
+        <template #default="{ row }">
+          {{ row.reworkRound != null ? row.reworkRound : '—' }}
+        </template>
+      </el-table-column>
+      <el-table-column prop="remark" label="备注" min-width="160" show-overflow-tooltip />
+    </el-table>
+    <div class="flex justify-end mt-4">
+      <el-pagination
+        background
+        layout="total, sizes, prev, pager, next"
+        :total="total"
+        :page-size="page.size"
+        :current-page="page.current"
+        :page-sizes="[10, 20, 50, 100]"
+        @current-change="onPageChange"
+        @size-change="onSizeChange"
+      />
+    </div>
   </div>
 </template>
+
+<style scoped>
+:deep(.wh-th-nowrap .cell) {
+  white-space: nowrap;
+}
+</style>

@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notification'
+import { unlockNotificationSoundFromUserGesture } from '@/utils/notificationSound'
 
 const route = useRoute()
 const router = useRouter()
@@ -21,6 +22,7 @@ async function submit() {
     ElMessage.warning('请输入用户名和密码')
     return
   }
+  unlockNotificationSoundFromUserGesture()
   loading.value = true
   try {
     await auth.login(form.username, form.password)

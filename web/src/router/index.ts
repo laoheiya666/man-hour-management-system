@@ -66,6 +66,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '用户' },
       },
       {
+        path: 'profile',
+        name: 'admin-profile',
+        component: () => import('@/views/admin/AdminProfile.vue'),
+        meta: { title: '个人资料' },
+      },
+      {
         path: 'work-hours',
         component: () => import('@/views/admin/WorkHoursShell.vue'),
         redirect: { name: 'admin-work-hour-records' },
@@ -80,8 +86,8 @@ const routes: RouteRecordRaw[] = [
           {
             path: 'adjustments',
             name: 'admin-work-hour-adjustments',
-            component: () => import('@/views/admin/AdminWorkHourAdjustments.vue'),
-            meta: { title: '工时调整记录' },
+            component: () => import('@/views/admin/AdminWorkHourNegotiationCenter.vue'),
+            meta: { title: '工时协商中心' },
           },
         ],
       },
@@ -162,14 +168,19 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'submit',
         name: 'employee-submit',
-        component: () => import('@/views/employee/Submit.vue'),
-        meta: { title: '填报工时' },
+        redirect: { name: 'employee-work-hour-negotiation' },
       },
       {
         path: 'work-hour-records',
         name: 'employee-work-hour-records',
         component: () => import('@/views/employee/WorkHourRecords.vue'),
         meta: { title: '工时记录' },
+      },
+      {
+        path: 'work-hour-negotiation',
+        name: 'employee-work-hour-negotiation',
+        component: () => import('@/views/employee/EmployeeWorkHourNegotiation.vue'),
+        meta: { title: '工时协商中心' },
       },
       {
         path: 'announcements',
@@ -250,7 +261,11 @@ router.beforeEach(async (to, _from, next) => {
     return next({ path: '/login', query: { redirect: to.fullPath } })
   }
 
-  if (to.name !== 'mandatory-announcements') {
+  if (to.name === 'mandatory-announcements' && role === 'ADMIN') {
+    return next('/admin/dashboard')
+  }
+
+  if (role !== 'ADMIN' && to.name !== 'mandatory-announcements') {
     try {
       const check = await mandatoryCheck()
       if (check?.mustRead === true) {

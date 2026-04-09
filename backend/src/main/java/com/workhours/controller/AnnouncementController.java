@@ -2,6 +2,7 @@ package com.workhours.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.workhours.common.R;
+import com.workhours.dto.AnnouncementAttachmentPayload;
 import com.workhours.entity.Announcement;
 import com.workhours.service.AnnouncementService;
 import com.workhours.util.CurrentUser;
@@ -11,6 +12,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -68,7 +70,7 @@ public class AnnouncementController {
     public R<Map<String, Object>> create(@RequestBody AnnBody body) {
         Announcement a = announcementService.save(
                 body.getTitle(), body.getContent(), body.getMandatory(),
-                body.getPinned(), body.getSortLevel(), body.getRequireConfirm());
+                body.getPinned(), body.getSortLevel(), body.getRequireConfirm(), body.getAttachments());
         return R.ok(toVo(a, true));
     }
 
@@ -77,7 +79,7 @@ public class AnnouncementController {
     public R<Map<String, Object>> update(@PathVariable Long id, @RequestBody AnnBody body) {
         Announcement a = announcementService.update(
                 id, body.getTitle(), body.getContent(), body.getMandatory(),
-                body.getPinned(), body.getSortLevel(), body.getRequireConfirm());
+                body.getPinned(), body.getSortLevel(), body.getRequireConfirm(), body.getAttachments());
         if (a == null) {
             return R.fail("公告不存在");
         }
@@ -115,6 +117,7 @@ public class AnnouncementController {
         m.put("sortLevel", a.getSortLevel());
         m.put("requireConfirm", a.getRequireConfirm());
         m.put("updateTime", a.getUpdateTime());
+        m.put("attachments", announcementService.attachmentVoList(a));
         if (withStats) {
             m.put("stats", announcementService.stats(a.getId()));
         }
@@ -129,5 +132,7 @@ public class AnnouncementController {
         private Boolean pinned;
         private Integer sortLevel;
         private Boolean requireConfirm;
+        /** 新建可传 null；更新时 null 表示不修改已有附件，空列表表示清空 */
+        private List<AnnouncementAttachmentPayload> attachments;
     }
 }

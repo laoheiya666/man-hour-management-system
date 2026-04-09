@@ -4,6 +4,7 @@ export interface ForumPostAttachment {
   id?: number
   fileHash?: string
   fileType?: string
+  objectKey?: string
   originalName?: string
   url?: string
   contentType?: string | null
@@ -34,6 +35,9 @@ export interface ForumComment {
   userId?: number
   content: string
   createdAt?: string
+  authorName?: string | null
+  levelLabel?: string | null
+  authorAvatar?: string | null
 }
 
 export async function listHotPosts(limit = 8) {
@@ -93,6 +97,12 @@ export async function deletePost(id: number) {
 /** @deprecated 请使用 deletePost */
 export const adminDeletePost = deletePost
 
+/** 评论框随机占位文案（系统设置可配） */
+export async function listCommentPlaceholders() {
+  const { data } = await http.get<string[]>('/api/posts/comment-placeholders')
+  return data ?? []
+}
+
 export async function listComments(postId: number) {
   const { data } = await http.get<ForumComment[]>(`/api/posts/${postId}/comments`)
   return data
@@ -108,9 +118,13 @@ export async function adminUpdateComment(postId: number, commentId: number, body
   return data
 }
 
-export async function adminDeleteComment(postId: number, commentId: number) {
+/** 发帖人或管理员可删（服务端：含子追评一并删除） */
+export async function deleteComment(postId: number, commentId: number) {
   await http.delete(`/api/posts/${postId}/comments/${commentId}`)
 }
+
+/** @deprecated 使用 deleteComment */
+export const adminDeleteComment = deleteComment
 
 export async function likePost(postId: number) {
   const { data } = await http.post<{ liked: boolean; likes: number }>(`/api/posts/${postId}/like`)

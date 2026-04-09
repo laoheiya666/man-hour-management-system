@@ -9,6 +9,9 @@ CREATE TABLE IF NOT EXISTS users (
   avatar VARCHAR(512) DEFAULT NULL,
   role VARCHAR(32) NOT NULL DEFAULT 'USER' COMMENT 'ADMIN, USER',
   level_score INT NOT NULL DEFAULT 0 COMMENT '0-100',
+  work_hour_simple_export_columns TEXT DEFAULT NULL COMMENT '个人简版工时导出列JSON，空=全站默认',
+  work_hour_export_summary TINYINT(1) NOT NULL DEFAULT 1 COMMENT '员工：工时导出是否附带汇总区；管理端导出用系统设置',
+  task_list_active_only TINYINT(1) NOT NULL DEFAULT 0 COMMENT '任务列表「仅看在办」偏好，跨端同步',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -31,6 +34,7 @@ CREATE TABLE IF NOT EXISTS projects (
   category_id BIGINT DEFAULT NULL,
   no_files_confirmed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '管理员确认本项目无附件',
   std_work_hour DECIMAL(10,2) NOT NULL DEFAULT 0,
+  last_completed_work_hours DECIMAL(10,2) DEFAULT NULL COMMENT '项目下最近一次完工入账工时',
   created_by BIGINT NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
@@ -82,6 +86,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   delivery_content MEDIUMTEXT DEFAULT NULL COMMENT '员工提交审核时的交付富文本 HTML',
   deadline_remind_sent TINYINT(1) NOT NULL DEFAULT 0 COMMENT '截止前15分钟提醒是否已发',
   pending_log_hours DECIMAL(10,2) DEFAULT NULL COMMENT '打回时可指定：下次审核通过时按此工时计入',
+  negotiation_reopen_book_pending TINYINT(1) NOT NULL DEFAULT 0 COMMENT '协商重开：下次审核通过更新原完工记录',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_task_proj FOREIGN KEY (project_id) REFERENCES projects(id),
@@ -141,12 +146,18 @@ CREATE TABLE IF NOT EXISTS work_hour_adjustments (
   old_hours DECIMAL(10,2) NOT NULL,
   new_hours DECIMAL(10,2) NOT NULL,
   reason VARCHAR(512) DEFAULT NULL,
+  reason_html MEDIUMTEXT DEFAULT NULL COMMENT '申请说明富文本',
+  attachments_json TEXT DEFAULT NULL COMMENT '附件 JSON 数组',
   status VARCHAR(32) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING,PENDING_ADMIN,CONFIRMED,REJECTED,ADMIN_DECLINED',
   initiator VARCHAR(16) NOT NULL DEFAULT 'ADMIN' COMMENT 'ADMIN, EMPLOYEE',
   admin_approver_id BIGINT DEFAULT NULL COMMENT '员工发起时：审批通过的管理员',
   created_by BIGINT NOT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   responded_at DATETIME DEFAULT NULL,
+  respond_reject_reason VARCHAR(512) DEFAULT NULL COMMENT '员工拒绝调整说明摘要',
+  respond_reject_reason_html MEDIUMTEXT DEFAULT NULL COMMENT '员工拒绝原因富文本',
+  admin_decline_reason VARCHAR(512) DEFAULT NULL COMMENT '管理员驳回员工申请说明摘要',
+  admin_decline_reason_html MEDIUMTEXT DEFAULT NULL COMMENT '管理员驳回原因富文本',
   CONSTRAINT fk_wha_task FOREIGN KEY (task_id) REFERENCES tasks(id),
   CONSTRAINT fk_wha_user FOREIGN KEY (user_id) REFERENCES users(id),
   CONSTRAINT fk_wha_creator FOREIGN KEY (created_by) REFERENCES users(id)
@@ -160,6 +171,7 @@ CREATE TABLE IF NOT EXISTS announcements (
   is_pinned TINYINT(1) NOT NULL DEFAULT 0,
   sort_level INT NOT NULL DEFAULT 0,
   require_confirm TINYINT(1) NOT NULL DEFAULT 1,
+  attachments_json TEXT DEFAULT NULL COMMENT '公告附件JSON',
   update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -203,7 +215,7 @@ CREATE TABLE IF NOT EXISTS comments (
   post_id BIGINT NOT NULL,
   parent_id BIGINT DEFAULT NULL,
   user_id BIGINT NOT NULL,
-  content TEXT NOT NULL,
+  content MEDIUMTEXT NOT NULL COMMENT '评论富文本 HTML',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_c_post FOREIGN KEY (post_id) REFERENCES posts(id),
   CONSTRAINT fk_c_user FOREIGN KEY (user_id) REFERENCES users(id)

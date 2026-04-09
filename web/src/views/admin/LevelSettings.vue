@@ -124,6 +124,10 @@ onMounted(() => {
     </div>
 
     <el-table v-loading="loading" :data="rows" stripe border empty-text="暂无数据">
+      <el-table-column label="序列" width="72" align="center">
+        <template #default="{ $index }">{{ $index + 1 }}</template>
+      </el-table-column>
+      <el-table-column prop="id" label="档位ID" width="88" />
       <el-table-column prop="sortOrder" label="排序" width="88" />
       <el-table-column prop="label" label="头衔" width="120" />
       <el-table-column label="用户分数段（含）" min-width="160">

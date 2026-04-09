@@ -7,6 +7,7 @@ import com.workhours.common.BusinessException;
 import com.workhours.constant.Roles;
 import com.workhours.constant.TaskTimelineEventType;
 import com.workhours.constant.TaskStatus;
+import com.workhours.constant.WorkbenchPeriod;
 import com.workhours.entity.*;
 import com.workhours.mapper.*;
 import com.workhours.util.CurrentUser;
@@ -16,11 +17,16 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @Service
@@ -71,7 +77,132 @@ public class TaskService {
         m.put("pendingDelayMinutes", t.getPendingDelayMinutes());
         m.put("deliveryContent", t.getDeliveryContent());
         m.put("pendingLogHours", t.getPendingLogHours());
+        m.put("negotiationBaselineHours", resolveNegotiationBaselineHours(t));
+        m.put("initialWorkHours", computeFirstWorklogHoursForTask(t.getId()));
+        m.put("projectSettlementWorkHours", computeLastCompletedWorkHours(t.getProjectId()));
         return m;
+    }
+
+    /**
+     * 该任务下按时间第一条工时记录的入账小时（无记录则为 null）。接口字段名历史原因仍为 initialWorkHours，勿与「分配时初次工时」（stdWorkHour 快照）混淆。
+     */
+    public BigDecimal computeFirstWorklogHoursForTask(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        WorkLog first =
+                workLogMapper.selectOne(
+                        new LambdaQueryWrapper<WorkLog>()
+                                .eq(WorkLog::getTaskId, taskId)
+                                .orderByAsc(WorkLog::getId)
+                                .last("LIMIT 1"));
+        return first != null ? first.getActualHours() : null;
+    }
+
+    /**
+     * 项目维度「最后完成入账工时」（实际结算）：该项目下所有已完成任务的工时记录中 id 最大一条的 actualHours。
+     * 与 refreshProjectLastCompletedWorkHours 写入 projects.last_completed_work_hours 的规则一致，不依赖缓存字段是否已刷新。
+     */
+    public BigDecimal computeLastCompletedWorkHours(Long projectId) {
+        if (projectId == null) {
+            return null;
+        }
+        Project proj = projectMapper.selectById(projectId);
+        if (proj == null) {
+            return null;
+        }
+        List<Long> completedTaskIds =
+                taskMapper
+                        .selectList(
+                                new LambdaQueryWrapper<Task>()
+                                        .eq(Task::getProjectId, projectId)
+                                        .eq(Task::getStatus, TaskStatus.COMPLETED)
+                                        .select(Task::getId))
+                        .stream()
+                        .map(Task::getId)
+                        .filter(Objects::nonNull)
+                        .collect(Collectors.toList());
+        if (completedTaskIds.isEmpty()) {
+            return null;
+        }
+        List<WorkLog> logs =
+                workLogMapper.selectList(
+                        new LambdaQueryWrapper<WorkLog>()
+                                .in(WorkLog::getTaskId, completedTaskIds)
+                                .orderByDesc(WorkLog::getId));
+        for (WorkLog wl : logs) {
+            if (wl.getActualHours() != null && wl.getActualHours().compareTo(BigDecimal.ZERO) > 0) {
+                return wl.getActualHours();
+            }
+        }
+        return logs.isEmpty() ? null : logs.get(0).getActualHours();
+    }
+
+    public Map<Long, BigDecimal> batchComputeLastCompletedWorkHours(Set<Long> projectIds) {
+        Map<Long, BigDecimal> out = new HashMap<>();
+        if (projectIds == null || projectIds.isEmpty()) {
+            return out;
+        }
+        for (Long pid : projectIds) {
+            if (pid != null) {
+                out.put(pid, computeLastCompletedWorkHours(pid));
+            }
+        }
+        return out;
+    }
+
+    /**
+     * 与工时协商「当前入账约定」一致：pending_log_hours &gt; 最近一条<strong>正数</strong>工时记录 &gt; 标准工时快照/项目标准 &gt; 0.1。
+     * （忽略 actual_hours 为 0 的脏数据，避免「未协商却显示 0」掩盖分配快照。）
+     */
+    public BigDecimal resolveNegotiationBaselineHours(Task task) {
+        if (task.getPendingLogHours() != null) {
+            return task.getPendingLogHours();
+        }
+        List<WorkLog> wls =
+                workLogMapper.selectList(
+                        new LambdaQueryWrapper<WorkLog>()
+                                .eq(WorkLog::getTaskId, task.getId())
+                                .orderByDesc(WorkLog::getId)
+                                .last("LIMIT 20"));
+        for (WorkLog wl : wls) {
+            if (wl.getActualHours() != null && wl.getActualHours().compareTo(BigDecimal.ZERO) > 0) {
+                return wl.getActualHours();
+            }
+        }
+        if (task.getStdWorkHourSnapshot() != null
+                && task.getStdWorkHourSnapshot().compareTo(BigDecimal.ZERO) > 0) {
+            return task.getStdWorkHourSnapshot();
+        }
+        Project p = projectMapper.selectById(task.getProjectId());
+        if (p != null && p.getStdWorkHour() != null && p.getStdWorkHour().compareTo(BigDecimal.ZERO) > 0) {
+            return p.getStdWorkHour();
+        }
+        return new BigDecimal("0.1");
+    }
+
+    /**
+     * 审核通过写入 work_log 的小时数：已确认协商的 pending_log_hours 优先；
+     * 否则按时长折算；若时长为 0（未录入起止或起止相同）或折算结果 ≤0，则按<strong>无协商时的原本工时</strong>：
+     * 分配快照 &gt; 项目标准 &gt; 0.1。
+     */
+    public BigDecimal resolveHoursToBookOnApproval(Task t) {
+        if (t.getPendingLogHours() != null) {
+            return t.getPendingLogHours();
+        }
+        BigDecimal byDuration = computeHours(t);
+        if (byDuration != null && byDuration.compareTo(BigDecimal.ZERO) > 0) {
+            return byDuration;
+        }
+        if (t.getStdWorkHourSnapshot() != null
+                && t.getStdWorkHourSnapshot().compareTo(BigDecimal.ZERO) > 0) {
+            return t.getStdWorkHourSnapshot();
+        }
+        Project p = projectMapper.selectById(t.getProjectId());
+        if (p != null && p.getStdWorkHour() != null && p.getStdWorkHour().compareTo(BigDecimal.ZERO) > 0) {
+            return p.getStdWorkHour();
+        }
+        return new BigDecimal("0.1");
     }
 
     /** 该负责人名下，按任务 id 升序累计到当前任务的序号（第几个分配给他的任务）。 */
@@ -86,7 +217,7 @@ public class TaskService {
     }
 
     /**
-     * 员工端列表/详情：不暴露项目数据库 id 等，仅展示业务序号与项目名称、标准工时等。
+     * 员工端列表/详情：不暴露项目数据库 id 等，仅展示业务序号与项目名称、分配时初次工时快照等。
      */
     public Map<String, Object> toEmployeeVo(Task t) {
         Map<String, Object> m = toVo(t);
@@ -148,6 +279,14 @@ public class TaskService {
         return e.getId();
     }
 
+    /** 工时协商达成一致后写入任务时间线（供 {@link WorkHourAdjustmentService} 调用）。 */
+    public void appendNegotiationSettledTimeline(Long taskId, String contentHtml, Integer reworkRound) {
+        if (taskId == null) {
+            return;
+        }
+        appendTimeline(taskId, TaskTimelineEventType.WORKHOUR_NEGOTIATION_SETTLED, contentHtml, reworkRound);
+    }
+
     private void bindDraftFilesToTimelineEvent(Long taskId, Long timelineEventId) {
         taskFileMapper.update(
                 null,
@@ -192,6 +331,7 @@ public class TaskService {
         x.put("id", f.getId());
         x.put("fileType", f.getFileType());
         x.put("fileHash", f.getFileHash());
+        x.put("objectKey", f.getObjectKey());
         x.put("originalName", f.getOriginalName());
         x.put("fileSize", f.getFileSize());
         x.put("url", fileStorageService.publicUrl(f.getObjectKey()));
@@ -214,7 +354,19 @@ public class TaskService {
         return x;
     }
 
-    public Page<Task> page(int page, int size, Long projectId, Long assigneeId, String status, String keyword) {
+    public Page<Task> page(
+            int page,
+            int size,
+            Long projectId,
+            Long assigneeId,
+            String status,
+            String keyword,
+            String projectKeyword,
+            Boolean activeOnly,
+            Boolean negotiationPick,
+            String sortBy,
+            String sortOrder
+    ) {
         LambdaQueryWrapper<Task> q = new LambdaQueryWrapper<>();
         if (projectId != null) {
             q.eq(Task::getProjectId, projectId);
@@ -222,17 +374,89 @@ public class TaskService {
         if (assigneeId != null) {
             q.eq(Task::getUserId, assigneeId);
         }
-        if (status != null && !status.isBlank()) {
+        if (Boolean.TRUE.equals(negotiationPick)) {
+            /* 工时协商选任务：除已取消、已过期外均可选（含待接受、待审核等） */
+            q.notIn(Task::getStatus, TaskStatus.CANCELLED, TaskStatus.EXPIRED);
+        } else if (Boolean.TRUE.equals(activeOnly)) {
+            q.notIn(
+                    Task::getStatus,
+                    TaskStatus.COMPLETED,
+                    TaskStatus.EXPIRED,
+                    TaskStatus.CANCELLED);
+        } else if (status != null && !status.isBlank()) {
             q.eq(Task::getStatus, status);
         }
         if (keyword != null && !keyword.isBlank()) {
-            q.like(Task::getTitle, keyword);
+            String kw = keyword.trim();
+            q.and(
+                    w -> {
+                        w.like(Task::getTitle, kw);
+                        if (kw.matches("^\\d{1,18}$")) {
+                            try {
+                                long id = Long.parseLong(kw);
+                                if (id > 0) {
+                                    w.or().eq(Task::getId, id);
+                                }
+                            } catch (NumberFormatException ignored) {
+                                // ignore
+                            }
+                        }
+                    });
         }
-        applyTaskStatusOrdering(q);
+        if (projectKeyword != null && !projectKeyword.isBlank()) {
+            List<Project> plist =
+                    projectMapper.selectList(
+                            new LambdaQueryWrapper<Project>().like(Project::getTitle, projectKeyword));
+            List<Long> pids = plist.stream().map(Project::getId).collect(Collectors.toList());
+            if (pids.isEmpty()) {
+                q.eq(Task::getId, -1L);
+            } else {
+                q.in(Task::getProjectId, pids);
+            }
+        }
+        applyTaskListSort(q, sortBy, sortOrder);
         return taskMapper.selectPage(new Page<>(page, size), q);
     }
 
-    private void applyTaskStatusOrdering(LambdaQueryWrapper<Task> q) {
+    /**
+     * sortBy 为空：按系统配置的状态优先级升序；sortBy 为 status：同级按 sortOrder 升/降序；
+     * 其余：title / id / createdAt / stdWorkHour / projectId。
+     */
+    private void applyTaskListSort(LambdaQueryWrapper<Task> q, String sortBy, String sortOrder) {
+        boolean asc = sortOrder != null && "asc".equalsIgnoreCase(sortOrder.trim());
+        String dir = asc ? "ASC" : "DESC";
+        String sb = sortBy == null ? "" : sortBy.trim();
+        if (sb.isEmpty()) {
+            applyTaskStatusOrdering(q, true);
+            return;
+        }
+        if ("status".equalsIgnoreCase(sb)) {
+            applyTaskStatusOrdering(q, asc);
+            return;
+        }
+        String tie = ", id DESC";
+        switch (sb.toLowerCase()) {
+            case "title" -> q.last("ORDER BY title " + dir + tie);
+            case "id" -> q.last("ORDER BY id " + dir);
+            case "createdat" -> q.last("ORDER BY created_at " + dir + tie);
+            case "stdworkhour" ->
+                    q.last(
+                            "ORDER BY (std_work_hour_snapshot IS NULL) ASC, std_work_hour_snapshot "
+                                    + dir
+                                    + tie);
+            case "projectid" -> q.last("ORDER BY project_id " + dir + tie);
+            case "projecttitle" ->
+                    q.last(
+                            "ORDER BY (SELECT p.title FROM projects p WHERE p.id = tasks.project_id) "
+                                    + dir
+                                    + tie);
+            default         -> applyTaskStatusOrdering(q, true);
+        }
+    }
+
+    /** @param asc true：配置的「靠前」状态在前；false：倒序 */
+    private void applyTaskStatusOrdering(LambdaQueryWrapper<Task> q, boolean asc) {
+        String dir = asc ? "ASC" : "DESC";
         List<String> order = systemSettingService.getTaskStatusOrderListForSort();
         if (order == null || order.isEmpty()) {
             q.last(
@@ -245,14 +469,16 @@ public class TaskService {
                             + "WHEN 'EXPIRED' THEN 90 "
                             + "WHEN 'COMPLETED' THEN 98 "
                             + "WHEN 'CANCELLED' THEN 99 "
-                            + "ELSE 50 END ASC, id DESC");
+                            + "ELSE 50 END "
+                            + dir
+                            + ", id DESC");
             return;
         }
         String fieldArgs = order.stream()
                 .map(s -> "'" + s.replace("\\", "\\\\").replace("'", "''") + "'")
                 .collect(Collectors.joining(", "));
         String sql = "ORDER BY CASE WHEN FIELD(`status`, " + fieldArgs + ") = 0 THEN 999 ELSE FIELD(`status`, "
-                + fieldArgs + ") END ASC, id DESC";
+                + fieldArgs + ") END " + dir + ", id DESC";
         q.last(sql);
     }
 
@@ -365,6 +591,9 @@ public class TaskService {
             }
         }
         taskMapper.updateById(t);
+        if (assigneeChanged && previousAssignee != null && !previousAssignee.equals(t.getUserId())) {
+            notificationService.publishMyTasksStale(previousAssignee);
+        }
         if (!assigneeChanged) {
             notificationService.notifyUser(
                     t.getUserId(),
@@ -400,7 +629,8 @@ public class TaskService {
     @Transactional
     public void delete(Long id) {
         assertAdmin();
-        get(id);
+        Task toDelete = get(id);
+        notificationService.publishMyTasksStale(toDelete.getUserId());
         workHourAdjustmentMapper.delete(new LambdaQueryWrapper<WorkHourAdjustment>().eq(WorkHourAdjustment::getTaskId, id));
         workLogMapper.delete(new LambdaQueryWrapper<WorkLog>().eq(WorkLog::getTaskId, id));
         taskFileMapper.delete(new LambdaQueryWrapper<TaskFile>().eq(TaskFile::getTaskId, id));
@@ -501,6 +731,7 @@ public class TaskService {
                 TaskTimelineEventType.EMPLOYEE_ACCEPT,
                 "<p>员工已接受任务，进入进行中。</p>",
                 rrSnap);
+        notificationService.publishMyTasksStale(uid);
         return t;
     }
 
@@ -525,6 +756,7 @@ public class TaskService {
         t.setRejectApplyCount(rc);
         taskMapper.updateById(t);
         notifyAnyAdmin("员工申请驳回任务", "任务 " + t.getId() + " 待您审批", "TASK_REJECT", t.getId());
+        notificationService.publishMyTasksStale(t.getUserId());
         return t;
     }
 
@@ -601,6 +833,7 @@ public class TaskService {
                 "任务「" + t.getTitle() + "」申请延长提交截止，待您审批并设定延长时间",
                 "TASK_DELAY_REQUEST",
                 t.getId());
+        notificationService.publishMyTasksStale(uid);
         return t;
     }
 
@@ -669,6 +902,7 @@ public class TaskService {
                 TaskTimelineEventType.EMPLOYEE_RESUME,
                 "<p>员工已继续执行返工，可重新填写交付说明。</p>",
                 t.getReworkRound());
+        notificationService.publishMyTasksStale(uid);
         return t;
     }
 
@@ -753,6 +987,7 @@ public class TaskService {
         Long eventId = appendTimeline(taskId, TaskTimelineEventType.DELIVERY_SUBMIT, t.getDeliveryContent(), rrSnap);
         bindDraftFilesToTimelineEvent(taskId, eventId);
         notifyAnyAdmin("任务待审核", "任务 " + t.getTitle() + " 已提交", "TASK_REVIEW", t.getId());
+        notificationService.publishMyTasksStale(t.getUserId());
         return t;
     }
 
@@ -781,7 +1016,37 @@ public class TaskService {
         t.setPendingLogHours(null);
         taskMapper.updateById(t);
         notificationService.deleteByRefIdAndType(taskId, "TASK_REVIEW");
+        notificationService.publishMyTasksStale(uid);
         return t;
+    }
+
+    /**
+     * 待审核状态下工时协商达成一致：撤回本次「提交审核」痕迹（删除交付提交时间线、清理待审核通知），
+     * 任务回到进行中，由协商逻辑再写入新约定工时。与 {@link #withdrawSubmission} 同属「从待审核退出」类操作。
+     */
+    @Transactional
+    public void stripPendingReviewAfterNegotiation(Long taskId) {
+        Task t = get(taskId);
+        if (!TaskStatus.PENDING_REVIEW.equals(t.getStatus())) {
+            return;
+        }
+        TaskTimelineEvent lastSubmit =
+                taskTimelineEventMapper.selectOne(
+                        new LambdaQueryWrapper<TaskTimelineEvent>()
+                                .eq(TaskTimelineEvent::getTaskId, taskId)
+                                .eq(TaskTimelineEvent::getEventType, TaskTimelineEventType.DELIVERY_SUBMIT)
+                                .orderByDesc(TaskTimelineEvent::getId)
+                                .last("LIMIT 1"));
+        if (lastSubmit != null) {
+            taskTimelineEventMapper.deleteById(lastSubmit.getId());
+        }
+        t.setStatus(TaskStatus.IN_PROGRESS);
+        t.setEndTime(null);
+        t.setPendingLogHours(null);
+        t.setDeliveryContent(null);
+        taskMapper.updateById(t);
+        notificationService.deleteByRefIdAndType(taskId, "TASK_REVIEW");
+        notificationService.publishMyTasksStale(t.getUserId());
     }
 
     @Transactional
@@ -791,17 +1056,40 @@ public class TaskService {
         if (!TaskStatus.PENDING_REVIEW.equals(t.getStatus())) {
             throw new BusinessException("状态不是待审核");
         }
-        BigDecimal hours = t.getPendingLogHours() != null ? t.getPendingLogHours() : computeHours(t);
+        BigDecimal hours = resolveHoursToBookOnApproval(t);
         t.setPendingLogHours(null);
         boolean isRework = t.getReworkRound() != null && t.getReworkRound() > 0;
-        WorkLog wl = new WorkLog();
-        wl.setTaskId(taskId);
-        wl.setUserId(t.getUserId());
-        wl.setActualHours(hours);
-        wl.setIsRework(isRework);
-        wl.setRemark(isRework ? "审核通过（返工段）" : "审核通过");
-        wl.setCreatedAt(LocalDateTime.now());
-        workLogMapper.insert(wl);
+        if (Boolean.TRUE.equals(t.getNegotiationReopenBookPending())) {
+            WorkLog last =
+                    workLogMapper.selectOne(
+                            new LambdaQueryWrapper<WorkLog>()
+                                    .eq(WorkLog::getTaskId, taskId)
+                                    .orderByDesc(WorkLog::getId)
+                                    .last("LIMIT 1"));
+            if (last != null) {
+                last.setActualHours(hours);
+                workLogMapper.updateById(last);
+            } else {
+                WorkLog wl = new WorkLog();
+                wl.setTaskId(taskId);
+                wl.setUserId(t.getUserId());
+                wl.setActualHours(hours);
+                wl.setIsRework(isRework);
+                wl.setRemark(isRework ? "审核通过（返工段）" : "审核通过");
+                wl.setCreatedAt(LocalDateTime.now());
+                workLogMapper.insert(wl);
+            }
+            t.setNegotiationReopenBookPending(false);
+        } else {
+            WorkLog wl = new WorkLog();
+            wl.setTaskId(taskId);
+            wl.setUserId(t.getUserId());
+            wl.setActualHours(hours);
+            wl.setIsRework(isRework);
+            wl.setRemark(isRework ? "审核通过（返工段）" : "审核通过");
+            wl.setCreatedAt(LocalDateTime.now());
+            workLogMapper.insert(wl);
+        }
 
         t.setStatus(TaskStatus.COMPLETED);
         taskMapper.updateById(t);
@@ -819,7 +1107,23 @@ public class TaskService {
                 TaskTimelineEventType.ADMIN_APPROVE,
                 "<p>管理员审核通过，任务已完成并计入工时。</p>",
                 rrFinal);
+        refreshProjectLastCompletedWorkHours(t.getProjectId());
         return t;
+    }
+
+    /**
+     * 按该项目下「已完成任务」的最新一条工时记录刷新展示字段（协商改账后仍以最新 work_log 为准）。
+     */
+    public void refreshProjectLastCompletedWorkHours(Long projectId) {
+        if (projectId == null) {
+            return;
+        }
+        Project proj = projectMapper.selectById(projectId);
+        if (proj == null) {
+            return;
+        }
+        proj.setLastCompletedWorkHours(computeLastCompletedWorkHours(projectId));
+        projectMapper.updateById(proj);
     }
 
     /**
@@ -827,7 +1131,7 @@ public class TaskService {
      * 从「已完成」打回：撤销最近一次审核通过产生的工时记录，并收回当时给予的 5 分等级分（不低于 0），再进入已打回。
      */
     @Transactional
-    public Task sendBack(Long taskId, String reason, LocalDateTime reworkDeadline, BigDecimal nextApproveHours) {
+    public Task sendBack(Long taskId, String reason, LocalDateTime reworkDeadline) {
         assertAdmin();
         Task t = get(taskId);
         boolean fromCompleted = TaskStatus.COMPLETED.equals(t.getStatus());
@@ -846,24 +1150,19 @@ public class TaskService {
         t.setReworkRound(rr);
         t.setDeliveryContent(null);
         t.setPendingDelayMinutes(null);
-        t.setPendingLogHours(nextApproveHours);
+        t.setPendingLogHours(null);
+        t.setNegotiationReopenBookPending(false);
         taskMapper.updateById(t);
         appendTimeline(taskId, TaskTimelineEventType.ADMIN_SEND_BACK, reason != null ? reason : "", rr);
-        String hoursTail =
-                nextApproveHours != null
-                        ? " 管理员已约定：您本轮返工在审核通过后将按 "
-                                + nextApproveHours.stripTrailingZeros().toPlainString()
-                                + " 小时计入工时（接受打回即表示知晓；不填则仍按起止时间推算）。"
-                        : "";
         notificationService.notifyUser(
                 t.getUserId(),
                 "任务已打回",
-                (fromCompleted
-                                ? "管理员将已完成的任务打回，请按新要求返工；原计入工时已撤销。"
-                                : "管理员已打回任务，请按新要求返工。")
-                        + hoursTail,
+                fromCompleted
+                        ? "管理员将已完成的任务打回，请按新要求返工；原计入工时已撤销。后续入账工时请以工时协商中心约定为准。"
+                        : "管理员已打回任务，请按新要求返工。后续入账工时请以工时协商中心约定为准。",
                 "TASK_BACK",
                 t.getId());
+        refreshProjectLastCompletedWorkHours(t.getProjectId());
         return t;
     }
 
@@ -961,6 +1260,277 @@ public class TaskService {
                     "TASK_EXPIRED",
                     t.getId());
         }
+    }
+
+    /**
+     * 工作台大屏：任务分项。userId 为 null 表示全员。
+     * <ul>
+     *   <li>totalTaskCount — 全部状态
+     *   <li>activeTaskCount — 在办：待接受、驳回审批中、进行中、待审核、已打回
+     *   <li>completedTaskCount — 已完成（累计）
+     *   <li>failedTaskCount — 失败：已过期、已取消
+     *   <li>incompleteTaskCount — 未完成（总任务 − 已完成）
+     * </ul>
+     */
+    private void fillWorkbenchTaskBreakdown(Map<String, Object> out, Long userId) {
+        LambdaQueryWrapper<Task> scope = new LambdaQueryWrapper<>();
+        if (userId != null) {
+            scope.eq(Task::getUserId, userId);
+        }
+        long total = taskMapper.selectCount(scope);
+
+        LambdaQueryWrapper<Task> activeQ =
+                new LambdaQueryWrapper<Task>()
+                        .in(
+                                Task::getStatus,
+                                TaskStatus.PENDING_ACCEPT,
+                                TaskStatus.REJECT_PENDING,
+                                TaskStatus.IN_PROGRESS,
+                                TaskStatus.PENDING_REVIEW,
+                                TaskStatus.SENT_BACK);
+        if (userId != null) {
+            activeQ.eq(Task::getUserId, userId);
+        }
+        long active = taskMapper.selectCount(activeQ);
+
+        LambdaQueryWrapper<Task> completedQ =
+                new LambdaQueryWrapper<Task>().eq(Task::getStatus, TaskStatus.COMPLETED);
+        if (userId != null) {
+            completedQ.eq(Task::getUserId, userId);
+        }
+        long completed = taskMapper.selectCount(completedQ);
+
+        LambdaQueryWrapper<Task> failedQ =
+                new LambdaQueryWrapper<Task>()
+                        .in(Task::getStatus, TaskStatus.EXPIRED, TaskStatus.CANCELLED);
+        if (userId != null) {
+            failedQ.eq(Task::getUserId, userId);
+        }
+        long failed = taskMapper.selectCount(failedQ);
+
+        out.put("totalTaskCount", total);
+        out.put("activeTaskCount", active);
+        out.put("completedTaskCount", completed);
+        out.put("failedTaskCount", failed);
+        out.put("incompleteTaskCount", total - completed);
+    }
+
+    private record PeriodBounds(LocalDateTime startInclusive, LocalDateTime endExclusive) {
+        boolean isAllTime() {
+            return startInclusive == null && endExclusive == null;
+        }
+    }
+
+    private PeriodBounds resolvePeriodBounds(WorkbenchPeriod period, LocalDateTime now) {
+        LocalDate d = now.toLocalDate();
+        return switch (period) {
+            case DAY -> new PeriodBounds(d.atStartOfDay(), d.plusDays(1).atStartOfDay());
+            case MONTH -> {
+                YearMonth ym = YearMonth.from(d);
+                yield new PeriodBounds(
+                        ym.atDay(1).atStartOfDay(), ym.plusMonths(1).atDay(1).atStartOfDay());
+            }
+            case QUARTER -> {
+                int m = d.getMonthValue();
+                int firstMonthOfQ = ((m - 1) / 3) * 3 + 1;
+                LocalDate qs = LocalDate.of(d.getYear(), firstMonthOfQ, 1);
+                yield new PeriodBounds(qs.atStartOfDay(), qs.plusMonths(3).atStartOfDay());
+            }
+            case YEAR -> {
+                LocalDate ys = LocalDate.of(d.getYear(), 1, 1);
+                yield new PeriodBounds(ys.atStartOfDay(), ys.plusYears(1).atStartOfDay());
+            }
+            case ALL -> new PeriodBounds(null, null);
+        };
+    }
+
+    private long countCompletedTasksInPeriod(Long userId, LocalDateTime start, LocalDateTime endExclusive) {
+        LambdaQueryWrapper<Task> q = new LambdaQueryWrapper<Task>().eq(Task::getStatus, TaskStatus.COMPLETED);
+        if (userId != null) {
+            q.eq(Task::getUserId, userId);
+        }
+        if (start != null) {
+            q.ge(Task::getUpdatedAt, start);
+        }
+        if (endExclusive != null) {
+            q.lt(Task::getUpdatedAt, endExclusive);
+        }
+        return taskMapper.selectCount(q);
+    }
+
+    /** 按所选窗口的入账工时（work_logs.created_at）与完成任务数（状态完成且 updated_at 落在窗口内） */
+    private void fillWorkbenchPeriodStats(
+            Map<String, Object> out, Long userId, WorkbenchPeriod period, LocalDateTime now) {
+        PeriodBounds b = resolvePeriodBounds(period, now);
+        BigDecimal hours;
+        if (b.isAllTime()) {
+            if (userId != null) {
+                hours = sumActualHoursAllTime(userId);
+            } else {
+                hours = sumActualHoursAllUsersBetween(null, null);
+            }
+        } else {
+            if (userId != null) {
+                hours = sumActualHoursBetween(userId, b.startInclusive(), b.endExclusive());
+            } else {
+                hours = sumActualHoursAllUsersBetween(b.startInclusive(), b.endExclusive());
+            }
+        }
+        out.put("periodSettledWorkHours", hours.setScale(2, RoundingMode.HALF_UP));
+        long pc =
+                b.isAllTime()
+                        ? countCompletedTasksInPeriod(userId, null, null)
+                        : countCompletedTasksInPeriod(userId, b.startInclusive(), b.endExclusive());
+        out.put("periodCompletedTaskCount", pc);
+        out.put("workbenchPeriod", period.name());
+        out.put("periodLabel", period.getLabel());
+    }
+
+    /** 员工工作台：任务分项、本月完成数、本月入账工时、近 6 月趋势 */
+    public Map<String, Object> employeeWorkbenchStats(Long userId, WorkbenchPeriod period) {
+        Map<String, Object> out = new HashMap<>();
+        fillWorkbenchTaskBreakdown(out, userId);
+        LocalDateTime now = LocalDateTime.now();
+        YearMonth ymNow = YearMonth.from(now.toLocalDate());
+        LocalDateTime monthStart = ymNow.atDay(1).atStartOfDay();
+        LocalDateTime monthEnd = ymNow.plusMonths(1).atDay(1).atStartOfDay();
+
+        long monthCompleted =
+                taskMapper.selectCount(
+                        new LambdaQueryWrapper<Task>()
+                                .eq(Task::getUserId, userId)
+                                .eq(Task::getStatus, TaskStatus.COMPLETED)
+                                .ge(Task::getUpdatedAt, monthStart)
+                                .lt(Task::getUpdatedAt, monthEnd));
+        out.put("monthCompletedTaskCount", monthCompleted);
+
+        BigDecimal monthHours = sumActualHoursBetween(userId, monthStart, monthEnd);
+        out.put("monthSettledWorkHours", monthHours.setScale(2, RoundingMode.HALF_UP));
+
+        BigDecimal lifeHours = sumActualHoursAllTime(userId);
+        out.put("totalWorkHours", lifeHours.setScale(2, RoundingMode.HALF_UP));
+
+        fillWorkbenchPeriodStats(out, userId, period, now);
+
+        List<String> chartMonthLabels = new ArrayList<>();
+        List<Double> chartWorkHours = new ArrayList<>();
+        List<Long> chartCompletedTasks = new ArrayList<>();
+        for (int i = 5; i >= 0; i--) {
+            YearMonth ym = ymNow.minusMonths(i);
+            LocalDateTime start = ym.atDay(1).atStartOfDay();
+            LocalDateTime end = ym.plusMonths(1).atDay(1).atStartOfDay();
+            chartMonthLabels.add(ym.getYear() + "年" + ym.getMonthValue() + "月");
+            chartWorkHours.add(
+                    sumActualHoursBetween(userId, start, end).setScale(2, RoundingMode.HALF_UP).doubleValue());
+            long cc =
+                    taskMapper.selectCount(
+                            new LambdaQueryWrapper<Task>()
+                                    .eq(Task::getUserId, userId)
+                                    .eq(Task::getStatus, TaskStatus.COMPLETED)
+                                    .ge(Task::getUpdatedAt, start)
+                                    .lt(Task::getUpdatedAt, end));
+            chartCompletedTasks.add(cc);
+        }
+        out.put("chartMonthLabels", chartMonthLabels);
+        out.put("chartWorkHours", chartWorkHours);
+        out.put("chartCompletedTasks", chartCompletedTasks);
+        return out;
+    }
+
+    /** 管理端：全员任务分项、本月完成/本月工时/累计工时 + 近 6 月趋势 */
+    public Map<String, Object> adminGlobalWorkbenchStats(WorkbenchPeriod period) {
+        Map<String, Object> out = new HashMap<>();
+        fillWorkbenchTaskBreakdown(out, null);
+        LocalDateTime now = LocalDateTime.now();
+        YearMonth ymNow = YearMonth.from(now.toLocalDate());
+        LocalDateTime monthStart = ymNow.atDay(1).atStartOfDay();
+        LocalDateTime monthEnd = ymNow.plusMonths(1).atDay(1).atStartOfDay();
+
+        long monthCompleted =
+                taskMapper.selectCount(
+                        new LambdaQueryWrapper<Task>()
+                                .eq(Task::getStatus, TaskStatus.COMPLETED)
+                                .ge(Task::getUpdatedAt, monthStart)
+                                .lt(Task::getUpdatedAt, monthEnd));
+        out.put("monthCompletedTaskCount", monthCompleted);
+
+        BigDecimal monthHours = sumActualHoursAllUsersBetween(monthStart, monthEnd);
+        out.put("monthSettledWorkHours", monthHours.setScale(2, RoundingMode.HALF_UP));
+
+        BigDecimal totalHours = sumActualHoursAllUsersBetween(null, null);
+        out.put("totalWorkHours", totalHours.setScale(2, RoundingMode.HALF_UP));
+
+        fillWorkbenchPeriodStats(out, null, period, now);
+
+        List<String> chartMonthLabels = new ArrayList<>();
+        List<Double> chartWorkHours = new ArrayList<>();
+        List<Long> chartCompletedTasks = new ArrayList<>();
+        for (int i = 5; i >= 0; i--) {
+            YearMonth ym = ymNow.minusMonths(i);
+            LocalDateTime start = ym.atDay(1).atStartOfDay();
+            LocalDateTime end = ym.plusMonths(1).atDay(1).atStartOfDay();
+            chartMonthLabels.add(ym.getYear() + "年" + ym.getMonthValue() + "月");
+            chartWorkHours.add(
+                    sumActualHoursAllUsersBetween(start, end).setScale(2, RoundingMode.HALF_UP).doubleValue());
+            long cc =
+                    taskMapper.selectCount(
+                            new LambdaQueryWrapper<Task>()
+                                    .eq(Task::getStatus, TaskStatus.COMPLETED)
+                                    .ge(Task::getUpdatedAt, start)
+                                    .lt(Task::getUpdatedAt, end));
+            chartCompletedTasks.add(cc);
+        }
+        out.put("chartMonthLabels", chartMonthLabels);
+        out.put("chartWorkHours", chartWorkHours);
+        out.put("chartCompletedTasks", chartCompletedTasks);
+        return out;
+    }
+
+    private BigDecimal sumActualHoursAllTime(Long userId) {
+        List<WorkLog> logs =
+                workLogMapper.selectList(new LambdaQueryWrapper<WorkLog>().eq(WorkLog::getUserId, userId));
+        BigDecimal sum = BigDecimal.ZERO;
+        for (WorkLog w : logs) {
+            if (w.getActualHours() != null) {
+                sum = sum.add(w.getActualHours());
+            }
+        }
+        return sum;
+    }
+
+    /** start、end 均为 null 时汇总全表 */
+    private BigDecimal sumActualHoursAllUsersBetween(LocalDateTime start, LocalDateTime end) {
+        LambdaQueryWrapper<WorkLog> q = new LambdaQueryWrapper<>();
+        if (start != null) {
+            q.ge(WorkLog::getCreatedAt, start);
+        }
+        if (end != null) {
+            q.lt(WorkLog::getCreatedAt, end);
+        }
+        List<WorkLog> logs = workLogMapper.selectList(q);
+        BigDecimal sum = BigDecimal.ZERO;
+        for (WorkLog w : logs) {
+            if (w.getActualHours() != null) {
+                sum = sum.add(w.getActualHours());
+            }
+        }
+        return sum;
+    }
+
+    private BigDecimal sumActualHoursBetween(Long userId, LocalDateTime start, LocalDateTime end) {
+        List<WorkLog> logs =
+                workLogMapper.selectList(
+                        new LambdaQueryWrapper<WorkLog>()
+                                .eq(WorkLog::getUserId, userId)
+                                .ge(WorkLog::getCreatedAt, start)
+                                .lt(WorkLog::getCreatedAt, end));
+        BigDecimal sum = BigDecimal.ZERO;
+        for (WorkLog w : logs) {
+            if (w.getActualHours() != null) {
+                sum = sum.add(w.getActualHours());
+            }
+        }
+        return sum;
     }
 
     @Transactional

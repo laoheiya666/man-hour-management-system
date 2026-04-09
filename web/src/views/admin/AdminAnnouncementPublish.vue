@@ -4,6 +4,8 @@ import { QuillEditor } from '@vueup/vue-quill'
 import '@vueup/vue-quill/dist/vue-quill.snow.css'
 import { ElMessage } from 'element-plus'
 import * as annApi from '@/api/announcements'
+import type { AnnouncementAttachment } from '@/api/announcements'
+import AnnouncementAttachmentsEditor from '@/components/AnnouncementAttachmentsEditor.vue'
 
 const editor = ref('')
 const form = reactive({
@@ -14,6 +16,7 @@ const form = reactive({
   requireConfirm: true,
 })
 const publishing = ref(false)
+const publishAttachments = ref<AnnouncementAttachment[]>([])
 
 async function publish() {
   if (!form.title.trim()) {
@@ -34,10 +37,12 @@ async function publish() {
       pinned: form.pinned,
       sortLevel: form.sortLevel,
       requireConfirm: form.requireConfirm,
+      attachments: publishAttachments.value.length ? publishAttachments.value : null,
     })
     ElMessage.success('已发布')
     form.title = ''
     editor.value = ''
+    publishAttachments.value = []
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '发布失败')
   } finally {
@@ -65,6 +70,9 @@ async function publish() {
       <el-form-item label="必读须手动确认">
         <el-switch v-model="form.requireConfirm" />
         <span class="text-xs text-slate-500 ml-2">关闭则员工打开即计浏览，不要求点确认</span>
+      </el-form-item>
+      <el-form-item label="附件">
+        <AnnouncementAttachmentsEditor v-model="publishAttachments" />
       </el-form-item>
       <el-form-item label="正文">
         <div class="announcement-quill-host">

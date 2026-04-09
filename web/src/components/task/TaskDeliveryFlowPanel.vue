@@ -35,7 +35,7 @@ function fmtTime(s?: string | null) {
 }
 
 function downloadAttachment(row: TaskAttachmentVo) {
-  triggerFileDownload(resolveFileUrl(row.url), row.originalName || 'download')
+  triggerFileDownload(row.url || '', row.originalName || 'download', row.objectKey)
 }
 
 function eventTime(ev: TaskTimelineEvent): number {
@@ -214,6 +214,9 @@ const flowSteps = computed(() => {
       case 'ADMIN_DENY_EMPLOYEE_REJECT':
         steps.push({ title: '管理员：继续执行打回安排', sub, kind: 'denyRej' })
         break
+      case 'WORKHOUR_NEGOTIATION_SETTLED':
+        steps.push({ title: '工时协商生效', sub, kind: 'negotiation' })
+        break
       default:
         break
     }
@@ -258,6 +261,8 @@ function cardTitle(ev: TaskTimelineEvent, idx: number) {
       return '继续返工'
     case 'ADMIN_DENY_EMPLOYEE_REJECT':
       return '管理员未同意「不接受」申请'
+    case 'WORKHOUR_NEGOTIATION_SETTLED':
+      return '工时协商已生效'
     default:
       return ev.eventType
   }
@@ -281,6 +286,8 @@ function cardClass(kind: string) {
       return 'border-amber-100 bg-amber-50/35'
     case 'ADMIN_DENY_EMPLOYEE_REJECT':
       return 'border-blue-100 bg-blue-50/35'
+    case 'WORKHOUR_NEGOTIATION_SETTLED':
+      return 'border-violet-100 bg-violet-50/35'
     default:
       return 'border-slate-100 bg-slate-50/50'
   }
@@ -291,6 +298,7 @@ function timelineItemType(ev: TaskTimelineEvent) {
   if (ev.eventType === 'ADMIN_APPROVE' || ev.eventType === 'EMPLOYEE_ACCEPT') return 'success'
   if (ev.eventType === 'EMPLOYEE_REJECT_ASSIGN') return 'warning'
   if (ev.eventType === 'ADMIN_DENY_EMPLOYEE_REJECT') return 'primary'
+  if (ev.eventType === 'WORKHOUR_NEGOTIATION_SETTLED') return 'success'
   return 'primary'
 }
 </script>

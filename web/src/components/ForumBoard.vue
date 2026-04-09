@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { QuillEditor } from '@vueup/vue-quill'
 import '@vueup/vue-quill/dist/vue-quill.snow.css'
@@ -96,8 +96,8 @@ async function loadHot() {
   }
 }
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) loading.value = true
   try {
     let data
     if (favoritesOnly.value) {
@@ -118,17 +118,43 @@ async function load() {
     rows.value = n.rows
     total.value = n.total
   } catch {
-    rows.value = []
-    total.value = 0
-    ElMessage.warning('无法加载帖子')
+    if (!silent) {
+      rows.value = []
+      total.value = 0
+      ElMessage.warning('无法加载帖子')
+    }
   } finally {
-    loading.value = false
+    if (!silent) loading.value = false
+  }
+}
+
+let forumListPoll: ReturnType<typeof setInterval> | null = null
+
+function onForumVisibility() {
+  if (!document.hidden) {
+    void loadHot()
+    void load(true)
   }
 }
 
 onMounted(() => {
   void loadHot()
   void load()
+  forumListPoll = setInterval(() => {
+    if (!document.hidden) {
+      void loadHot()
+      void load(true)
+    }
+  }, 8000)
+  document.addEventListener('visibilitychange', onForumVisibility)
+})
+
+onUnmounted(() => {
+  if (forumListPoll != null) {
+    clearInterval(forumListPoll)
+    forumListPoll = null
+  }
+  document.removeEventListener('visibilitychange', onForumVisibility)
 })
 
 function onPageChange(p: number) {
@@ -301,7 +327,7 @@ async function createTopic() {
       <el-table-column label="赞/收藏/评" width="160">
         <template #default="{ row }">
           <div class="flex items-center gap-2">
-            <LikeThumbIcon class="text-lg shrink-0" :class="row.liked ? 'text-blue-500' : 'text-slate-400'" />
+            <LikeThumbIcon class="text-lg shrink-0" :class="row.liked ? 'text-rose-500' : 'text-slate-400'" />
             <span>{{ row.likes ?? 0 }}</span>
             <span class="text-slate-300">|</span>
             <el-icon class="text-amber-500 text-lg"><StarFilled v-if="row.favorited" /><Star v-else /></el-icon>
@@ -316,7 +342,7 @@ async function createTopic() {
         <template #default="{ row }">
           <el-button link type="primary" @click.stop="goPost(row.id)">查看</el-button>
           <el-button link :type="row.liked ? 'primary' : 'info'" @click.stop="onLike(row)">
-            <LikeThumbIcon class="text-lg" :class="row.liked ? 'text-blue-500' : 'text-slate-400'" />
+            <LikeThumbIcon class="text-lg" :class="row.liked ? 'text-rose-500' : 'text-slate-400'" />
           </el-button>
           <el-button link :type="row.favorited ? 'warning' : 'info'" @click.stop="onFavorite(row)">
             <el-icon size="18"><StarFilled v-if="row.favorited" /><Star /></el-icon>
@@ -360,11 +386,14 @@ async function createTopic() {
               <span class="text-xs text-slate-400">支持图片、PDF、视频预览</span>
             </div>
           </template>
-          <div class="flex flex-wrap items-center gap-2 mb-3">
-            <el-button size="small" type="primary" plain @click="triggerCreateFilePick">
-              <el-icon class="mr-1"><Plus /></el-icon>上传附件（自动识别类型）
-            </el-button>
-            <input ref="createFileInput" type="file" style="display: none" @change="onCreateFilePick" />
+          <div class="mb-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <el-button size="small" type="primary" plain @click="triggerCreateFilePick">
+                <el-icon class="mr-1"><Plus /></el-icon>上传附件（自动识别类型）
+              </el-button>
+              <input ref="createFileInput" type="file" style="display: none" @change="onCreateFilePick" />
+            </div>
+            <p v-if="!createPendingFiles.length" class="text-sm text-slate-400 mt-2 mb-0">暂无附件，可以上传追加</p>
           </div>
           <!-- 附件列表展示 -->
           <div v-if="createPendingFiles.length" class="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -403,7 +432,6 @@ async function createTopic() {
               </div>
             </div>
           </div>
-          <div v-else class="text-sm text-slate-400 py-2">暂无附件，可上传追加</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -434,6 +462,22 @@ async function createTopic() {
   height: auto;
   border-radius: 8px;
   cursor: pointer;
+}
+/* 发帖弹窗编辑器内图片：小缩略图，与帖子详情评论区一致 */
+.forum-quillary :deep(.ql-editor img) {
+  max-width: min(220px, 45vw) !important;
+  max-height: 150px !important;
+  width: auto !important;
+  height: auto !important;
+  object-fit: contain;
+  object-position: center;
+  vertical-align: top;
+  display: inline-block;
+  border-radius: 6px;
+  border: 1px solid rgb(226 232 240 / 0.95);
+  background: rgb(248 250 252);
+  cursor: pointer;
+  box-sizing: border-box;
 }
 .forum-quillary :deep(.ql-toolbar.ql-snow),
 .forum-quillary :deep(.ql-container.ql-snow) {

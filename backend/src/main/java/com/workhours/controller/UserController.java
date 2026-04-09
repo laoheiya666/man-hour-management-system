@@ -16,6 +16,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -32,7 +33,30 @@ public class UserController {
     @GetMapping("/me")
     public R<Map<String, Object>> me() {
         User u = userService.getById(CurrentUser.id());
-        return R.ok(userService.toVo(u));
+        return R.ok(userService.toMeVo(u));
+    }
+
+    @PutMapping("/me/work-hour-simple-export-columns")
+    public R<Map<String, Object>> updateMyWorkHourExportColumns(@RequestBody WorkHourExportColumnsBody body) {
+        List<String> cols = body.getColumns() == null ? List.of() : body.getColumns();
+        userService.updateWorkHourExportColumns(CurrentUser.id(), cols);
+        return R.ok(userService.toMeVo(userService.getById(CurrentUser.id())));
+    }
+
+    /** 员工个人：工时导出（简版/完整版）是否在表格上方附带汇总统计 */
+    @PutMapping("/me/work-hour-export-summary")
+    public R<Map<String, Object>> updateMyWorkHourExportSummary(@RequestBody WorkHourExportSummaryBody body) {
+        boolean on = body == null || body.getEnabled() == null || Boolean.TRUE.equals(body.getEnabled());
+        userService.updateWorkHourExportSummary(CurrentUser.id(), on);
+        return R.ok(userService.toMeVo(userService.getById(CurrentUser.id())));
+    }
+
+    /** 当前用户：任务列表「仅看在办」开关（写入数据库，跨浏览器同步） */
+    @PutMapping("/me/task-list-active-only")
+    public R<Map<String, Object>> updateMyTaskListActiveOnly(@RequestBody TaskListActiveOnlyBody body) {
+        boolean on = body != null && Boolean.TRUE.equals(body.getEnabled());
+        userService.updateTaskListActiveOnly(CurrentUser.id(), on);
+        return R.ok(userService.toMeVo(userService.getById(CurrentUser.id())));
     }
 
     @GetMapping("/me/stats")
@@ -51,7 +75,13 @@ public class UserController {
     @PutMapping("/me/avatar")
     public R<Map<String, Object>> updateMyAvatar(@RequestBody AvatarBody body) {
         userService.updateAvatar(CurrentUser.id(), body.getAvatarUrl());
-        return R.ok(userService.toVo(userService.getById(CurrentUser.id())));
+        return R.ok(userService.toMeVo(userService.getById(CurrentUser.id())));
+    }
+
+    @PutMapping("/me/password")
+    public R<Map<String, Object>> updateMyPassword(@RequestBody UpdatePasswordBody body) {
+        userService.updateOwnPassword(CurrentUser.id(), body.getCurrentPassword(), body.getNewPassword());
+        return R.ok(userService.toMeVo(userService.getById(CurrentUser.id())));
     }
 
     @GetMapping
@@ -84,6 +114,14 @@ public class UserController {
         return R.ok(userService.toVo(userService.getById(id)));
     }
 
+    /** 管理员：修改指定用户头像（URL 与员工自行上传接口规则一致） */
+    @PutMapping("/{id}/avatar")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> updateUserAvatar(@PathVariable Long id, @RequestBody AvatarBody body) {
+        userService.updateAvatar(id, body != null ? body.getAvatarUrl() : null);
+        return R.ok(userService.toVo(userService.getById(id)));
+    }
+
     @DeleteMapping("/{id}")
     @PreAuthorize("hasRole('ADMIN')")
     public R<Void> delete(@PathVariable Long id) {
@@ -102,5 +140,28 @@ public class UserController {
     @Data
     public static class AvatarBody {
         private String avatarUrl;
+    }
+
+    @Data
+    public static class UpdatePasswordBody {
+        private String currentPassword;
+        private String newPassword;
+    }
+
+    @Data
+    public static class WorkHourExportColumnsBody {
+        /** 空数组表示清除个人配置，使用全站默认 */
+        private List<String> columns;
+    }
+
+    @Data
+    public static class WorkHourExportSummaryBody {
+        /** false 表示导出不要顶部汇总块 */
+        private Boolean enabled;
+    }
+
+    @Data
+    public static class TaskListActiveOnlyBody {
+        private Boolean enabled;
     }
 }

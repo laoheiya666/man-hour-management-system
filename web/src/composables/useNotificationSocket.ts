@@ -1,35 +1,41 @@
 import { onUnmounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
+import { useRouter } from 'vue-router'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notification'
 import { useUiPreferencesStore } from '@/stores/uiPreferences'
 import { getToken } from '@/utils/token'
-function playBeep() {
-  try {
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
-    if (!Ctx) return
-    const ctx = new Ctx()
-    const osc = ctx.createOscillator()
-    const gain = ctx.createGain()
-    osc.connect(gain)
-    gain.connect(ctx.destination)
-    osc.frequency.value = 880
-    osc.type = 'sine'
-    gain.gain.setValueAtTime(0.08, ctx.currentTime)
-    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.12)
-    osc.start(ctx.currentTime)
-    osc.stop(ctx.currentTime + 0.12)
-  } catch {
-    /* ignore */
-  }
-}
+import { getWsBase } from '@/utils/apiBase'
+import { playNotificationBeep } from '@/utils/notificationSound'
+import * as annApi from '@/api/announcements'
 
 export function useNotificationSocket() {
   const auth = useAuthStore()
   const { token } = storeToRefs(auth)
+  const router = useRouter()
   const notificationStore = useNotificationStore()
   let socket: WebSocket | null = null
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
+
+  async function handleMandatoryPush() {
+    if (!getToken()) return
+    if (auth.user?.role === 'ADMIN') return
+    try {
+      const check = await annApi.mandatoryCheck()
+      if (check?.mustRead !== true) return
+      const cur = router.currentRoute.value
+      if (cur.name === 'mandatory-announcements') {
+        window.dispatchEvent(new CustomEvent('wh-mandatory-refresh'))
+        return
+      }
+      await router.push({
+        name: 'mandatory-announcements',
+        query: { redirect: cur.fullPath },
+      })
+    } catch {
+      /* 网络失败时不打断使用 */
+    }
+  }
 
   function disconnect() {
     if (reconnectTimer) {
@@ -55,7 +61,7 @@ export function useNotificationSocket() {
     const jwt = getToken()
     if (!jwt) return
 
-    const base = import.meta.env.VITE_WS_BASE.replace(/\/$/, '')
+    const base = getWsBase()
     const url = `${base}/ws/notifications?token=${encodeURIComponent(jwt)}`
 
     try {
@@ -64,19 +70,38 @@ export function useNotificationSocket() {
       return
     }
 
-    socket.onmessage = async () => {
-      const prev = notificationStore.unreadCount
+    socket.onmessage = async (ev: MessageEvent) => {
+      let msgType = 'notification'
+      try {
+        const data = JSON.parse(String(ev.data)) as { type?: string }
+        if (data && typeof data.type === 'string') {
+          msgType = data.type
+        }
+      } catch {
+        /* 兼容非 JSON */
+      }
+
+      const soundOn = useUiPreferencesStore().notificationSoundEnabled
+
+      if (msgType === 'mandatory_announcement') {
+        await handleMandatoryPush()
+        if (soundOn) void playNotificationBeep()
+        return
+      }
+
+      if (msgType === 'my_tasks') {
+        window.dispatchEvent(new CustomEvent('wh-my-tasks-refresh'))
+        if (soundOn) void playNotificationBeep()
+        return
+      }
+
       try {
         await notificationStore.refreshUnreadCount()
       } catch {
         notificationStore.bumpUnread()
       }
       notificationStore.bumpNotificationListRefresh()
-      const next = notificationStore.unreadCount
-      const soundOn = useUiPreferencesStore().notificationSoundEnabled
-      if (next > prev && soundOn) {
-        playBeep()
-      }
+      /* 普通通知：提示音由 App.vue 监听未读数变化统一播放（含管理端轮询等） */
     }
 
     socket.onclose = () => {

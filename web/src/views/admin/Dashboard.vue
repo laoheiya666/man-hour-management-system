@@ -7,11 +7,22 @@ import * as tasksApi from '@/api/tasks'
 import * as usersApi from '@/api/users'
 import * as workHoursApi from '@/api/workHours'
 import AdminChartsPanel from '@/components/admin/AdminChartsPanel.vue'
+import * as adminWorkbenchApi from '@/api/adminWorkbench'
+import type { WorkbenchStatsPayload } from '@/api/adminWorkbench'
+import {
+  DEFAULT_WORKBENCH_PERIOD,
+  WORKBENCH_PERIOD_OPTIONS,
+  type WorkbenchPeriod,
+} from '@/constants/workbenchPeriod'
 
 const route = useRoute()
 const router = useRouter()
 const stats = ref({ projects: 0, tasks: 0, users: 0, hours: 0 })
 const loading = ref(false)
+const workbenchLoading = ref(false)
+const workbench = ref<WorkbenchStatsPayload | null>(null)
+/** 控制台「全员工时快照」与 workbench 接口 period 一致，默认今日 */
+const workbenchPeriod = ref<WorkbenchPeriod>(DEFAULT_WORKBENCH_PERIOD)
 const activeTab = ref('overview')
 
 function syncTabFromRoute() {
@@ -35,12 +46,14 @@ function onTabChange(name: string | number) {
 onMounted(async () => {
   syncTabFromRoute()
   loading.value = true
+  workbenchLoading.value = true
   try {
-    const [p, t, u, w] = await Promise.all([
+    const [p, t, u, w, wb] = await Promise.all([
       projectsApi.listProjects({ page: 1, size: 1 }).catch(() => ({})),
       tasksApi.listTasks({ page: 1, size: 1 }).catch(() => ({})),
       usersApi.listUsers({ page: 1, size: 1 }).catch(() => ({})),
       workHoursApi.listWorkHours({ page: 1, size: 1 }).catch(() => ({})),
+      adminWorkbenchApi.getAdminWorkbenchGlobal(workbenchPeriod.value).catch(() => null),
     ])
     stats.value = {
       projects: (p as { total?: number }).total ?? 0,
@@ -48,8 +61,21 @@ onMounted(async () => {
       users: (u as { total?: number }).total ?? 0,
       hours: (w as { total?: number }).total ?? 0,
     }
+    workbench.value = wb
   } finally {
     loading.value = false
+    workbenchLoading.value = false
+  }
+})
+
+watch(workbenchPeriod, async () => {
+  workbenchLoading.value = true
+  try {
+    workbench.value = await adminWorkbenchApi.getAdminWorkbenchGlobal(workbenchPeriod.value)
+  } catch {
+    workbench.value = null
+  } finally {
+    workbenchLoading.value = false
   }
 })
 </script>
@@ -106,12 +132,88 @@ onMounted(async () => {
             </el-col>
           </el-row>
 
+          <div v-loading="workbenchLoading" class="wh-card p-5 border border-slate-100 bg-gradient-to-r from-slate-50/80 to-white">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+              <h2 class="text-base font-semibold text-[#0f172a] m-0">任务结构（全员）</h2>
+              <span class="text-xs text-slate-400">与「数据大屏」全员口径一致 · <code class="text-[11px]">/api/admin/workbench/global</code></span>
+            </div>
+            <el-row :gutter="12">
+              <el-col :xs="12" :sm="8" :lg="4">
+                <div class="rounded-lg bg-white border border-slate-100 px-3 py-2.5">
+                  <div class="text-[11px] text-slate-500">总任务</div>
+                  <div class="text-lg font-bold text-[#0f172a] tabular-nums">{{ workbench?.totalTaskCount ?? '—' }}</div>
+                </div>
+              </el-col>
+              <el-col :xs="12" :sm="8" :lg="4">
+                <div class="rounded-lg bg-white border border-slate-100 px-3 py-2.5">
+                  <div class="text-[11px] text-slate-500">在办</div>
+                  <div class="text-lg font-bold text-sky-700 tabular-nums">{{ workbench?.activeTaskCount ?? '—' }}</div>
+                </div>
+              </el-col>
+              <el-col :xs="12" :sm="8" :lg="4">
+                <div class="rounded-lg bg-white border border-slate-100 px-3 py-2.5">
+                  <div class="text-[11px] text-slate-500">未完成</div>
+                  <div class="text-lg font-bold text-amber-700 tabular-nums">{{ workbench?.incompleteTaskCount ?? '—' }}</div>
+                </div>
+              </el-col>
+              <el-col :xs="12" :sm="8" :lg="4">
+                <div class="rounded-lg bg-white border border-slate-100 px-3 py-2.5">
+                  <div class="text-[11px] text-slate-500">已完成</div>
+                  <div class="text-lg font-bold text-emerald-700 tabular-nums">{{ workbench?.completedTaskCount ?? '—' }}</div>
+                </div>
+              </el-col>
+              <el-col :xs="12" :sm="8" :lg="4">
+                <div class="rounded-lg bg-white border border-slate-100 px-3 py-2.5">
+                  <div class="text-[11px] text-slate-500">失败</div>
+                  <div class="text-lg font-bold text-rose-700 tabular-nums">{{ workbench?.failedTaskCount ?? '—' }}</div>
+                  <div class="text-[10px] text-slate-400 mt-0.5">过期·取消</div>
+                </div>
+              </el-col>
+            </el-row>
+          </div>
+
+          <div v-loading="workbenchLoading" class="wh-card p-5 border border-indigo-100/80 bg-gradient-to-r from-indigo-50/40 to-white">
+            <div class="flex flex-wrap items-center justify-between gap-3 mb-3">
+              <h2 class="text-base font-semibold text-[#0f172a] m-0">全员工时快照</h2>
+              <el-radio-group v-model="workbenchPeriod" size="small">
+                <el-radio-button v-for="o in WORKBENCH_PERIOD_OPTIONS" :key="o.value" :label="o.value">
+                  {{ o.label }}
+                </el-radio-button>
+              </el-radio-group>
+            </div>
+            <p class="text-[11px] text-slate-500 m-0 mb-3 leading-relaxed">
+              与「数据大屏」全员视角同一接口；默认「日」为今日实时入账工时与完成任务数。切换日/月/季/年/总无需打开大屏。
+            </p>
+            <el-row :gutter="12">
+              <el-col :xs="24" :sm="12">
+                <div class="rounded-lg bg-white border border-slate-100 px-4 py-3 h-full">
+                  <div class="text-xs text-slate-500">{{ workbench?.periodLabel ?? '今日' }}入账工时（全员）</div>
+                  <div class="text-xl font-bold text-indigo-700 tabular-nums mt-1">
+                    {{
+                      workbench?.periodSettledWorkHours != null ? `${workbench.periodSettledWorkHours} h` : '—'
+                    }}
+                  </div>
+                  <p class="text-[10px] text-slate-400 m-0 mt-1">按工时记录创建时间</p>
+                </div>
+              </el-col>
+              <el-col :xs="24" :sm="12">
+                <div class="rounded-lg bg-white border border-slate-100 px-4 py-3 h-full">
+                  <div class="text-xs text-slate-500">{{ workbench?.periodLabel ?? '今日' }}完成任务（全员）</div>
+                  <div class="text-xl font-bold text-amber-700 tabular-nums mt-1">
+                    {{ workbench?.periodCompletedTaskCount ?? '—' }}
+                  </div>
+                  <p class="text-[10px] text-slate-400 m-0 mt-1">窗口内状态变为已完成</p>
+                </div>
+              </el-col>
+            </el-row>
+          </div>
+
           <div class="wh-card p-6">
             <h2 class="text-lg font-semibold text-[#0f172a] mb-2">今日概览</h2>
             <p class="text-sm text-slate-500 leading-relaxed">
               连接后端 API 后，此处展示实时汇总。已使用 <code class="text-[#3b82f6]">/api/projects</code>、
               <code class="text-[#3b82f6]">/api/tasks</code>、<code class="text-[#3b82f6]">/api/users</code>、
-              <code class="text-[#3b82f6]">/api/work-hours</code>。切换到「可视化大屏」可查看图表化的同一数据源扩展报表。
+              <code class="text-[#3b82f6]">/api/work-hours</code>。切换到「数据大屏」可查看图表与更多维度。
             </p>
           </div>
         </div>

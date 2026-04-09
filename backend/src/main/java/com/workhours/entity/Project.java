@@ -25,6 +25,9 @@ public class Project {
     private Boolean noFilesConfirmed;
     @TableField("std_work_hour")
     private BigDecimal stdWorkHour;
+    /** 该项目下最近一次审核通过产生的入账工时（协商后可能与标准工时不同），无已完成任务时为 null */
+    @TableField("last_completed_work_hours")
+    private BigDecimal lastCompletedWorkHours;
     @TableField("created_by")
     private Long createdBy;
     private LocalDateTime createdAt;
@@ -94,6 +97,14 @@ public class Project {
 
     public void setStdWorkHour(BigDecimal value) {
         this.stdWorkHour = value;
+    }
+
+    public BigDecimal getLastCompletedWorkHours() {
+        return lastCompletedWorkHours;
+    }
+
+    public void setLastCompletedWorkHours(BigDecimal value) {
+        this.lastCompletedWorkHours = value;
     }
 
     public Long getCreatedBy() {

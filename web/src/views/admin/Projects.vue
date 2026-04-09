@@ -21,6 +21,13 @@ import {
 } from '@/api/systemSettings'
 import { useDisplaySettingsStore } from '@/stores/displaySettings'
 import { projectAssignmentTagProps } from '@/utils/taskStatus'
+import { adminListRowSeq } from '@/utils/adminListSeq'
+import {
+  assigneeSelectLabel,
+  projectMinLevelScore,
+  usersEligibleForProject,
+} from '@/utils/taskAssigneeOptions'
+import { triggerFileDownload } from '@/utils/fileUrl'
 
 const router = useRouter()
 const displaySettings = useDisplaySettingsStore()
@@ -223,7 +230,7 @@ function removeAttachment(index: number) {
 }
 
 function downloadAttachment(a: ProjectFormAttachment) {
-  window.open(a.url, '_blank', 'noopener,noreferrer')
+  triggerFileDownload(a.url, a.originalName || 'download', a.objectKey)
 }
 
 async function loadCategoryOptions() {
@@ -485,6 +492,8 @@ async function loadUserOptions() {
   }
 }
 
+const assignEligibleUsers = computed(() => usersEligibleForProject(userOptions.value, assignProject.value))
+
 function buildDefaultSubmitDeadline(timeHms: string) {
   const raw = (timeHms || '18:00:00').trim().split(':')
   const hh = Math.min(23, Math.max(0, parseInt(raw[0] || '18', 10) || 18))
@@ -607,8 +616,19 @@ async function submitAssignFromProject() {
       条件变更后自动查询（关键字约 0.4s 防抖）。默认<strong>分配状态为全部</strong>；可选用「未分配 / 已分配」过滤。未分配指无有效占用任务（仅过期或已取消视为可再分配）；已分配指存在未过期且未取消的任务。选一个等级档即只显示该项目最低分对应该档的项目；清空则不限。
     </p>
 
-    <el-table v-loading="loading" :data="rows" stripe empty-text="暂无数据" style="width: 100%" @sort-change="onSortChange">
-      <el-table-column prop="id" label="ID" width="80" />
+    <el-table
+      v-loading="loading"
+      :data="rows"
+      stripe
+      empty-text="暂无数据"
+      style="width: 100%"
+      @sort-change="onSortChange"
+      class="projects-admin-table"
+    >
+      <el-table-column label="序列" width="72" align="center">
+        <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
+      </el-table-column>
+      <el-table-column prop="id" label="项目ID" width="88" />
       <el-table-column prop="name" label="名称" min-width="140" />
       <el-table-column label="分类" width="120">
         <template #default="{ row }">{{ row.categoryName || row.category || row.code || '—' }}</template>
@@ -618,6 +638,17 @@ async function submitAssignFromProject() {
       </el-table-column>
       <el-table-column prop="stdWorkHour" label="标准工时" width="120" sortable="custom">
         <template #default="{ row }">{{ row.stdWorkHour ?? '—' }}</template>
+      </el-table-column>
+      <el-table-column
+        prop="lastCompletedWorkHours"
+        label="最后完成工时（实际结算）"
+        min-width="220"
+        sortable="custom"
+        header-cell-class-name="wh-th-nowrap"
+      >
+        <template #default="{ row }">
+          {{ row.lastCompletedWorkHours != null && row.lastCompletedWorkHours !== '' ? row.lastCompletedWorkHours : '—' }}
+        </template>
       </el-table-column>
       <el-table-column label="附件状态" width="140">
         <template #default="{ row }">
@@ -646,7 +677,12 @@ async function submitAssignFromProject() {
       </el-table-column>
       <el-table-column label="操作" width="220" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-tooltip v-if="row.hasAssignedTask" content="已分配任务的项目不可编辑，入账工时请走工时协商中心" placement="top">
+            <span class="inline-block">
+              <el-button link type="primary" disabled>编辑</el-button>
+            </span>
+          </el-tooltip>
+          <el-button v-else link type="primary" @click="openEdit(row)">编辑</el-button>
           <el-button
             v-if="!row.hasAssignedTask"
             link
@@ -814,18 +850,34 @@ async function submitAssignFromProject() {
         <el-form-item>
           <template #label>
             <div class="flex items-center gap-2">
-              <span>项目</span>
+              <span>项目名称</span>
               <el-tag type="primary" size="small" v-if="assignProject">{{ assignProject.name }}</el-tag>
             </div>
           </template>
           <p class="text-xs text-slate-500 m-0">基于当前选中的项目直接创建任务，无需再次选择项目。</p>
         </el-form-item>
         <el-form-item label="负责人" required>
-          <el-select v-model="assignForm.assigneeId" filterable placeholder="选择员工" class="!w-full">
-            <el-option v-for="u in userOptions" :key="u.id" :label="`${u.username} (#${u.id})`" :value="u.id" />
+          <el-select
+            v-model="assignForm.assigneeId"
+            filterable
+            placeholder="选择员工（已按项目等级要求筛选）"
+            class="!w-full"
+          >
+            <el-option
+              v-for="u in assignEligibleUsers"
+              :key="u.id"
+              :label="assigneeSelectLabel(u)"
+              :value="u.id"
+            />
           </el-select>
+          <p v-if="assignProject" class="text-xs text-slate-500 m-0 mt-1">
+            仅显示等级分 ≥ 本项目最低 {{ projectMinLevelScore(assignProject) }} 分的员工；选项中含头衔与等级分。
+          </p>
+          <p v-if="assignEligibleUsers.length === 0" class="text-xs text-amber-600 m-0 mt-1">
+            暂无满足条件的员工，请提高员工等级分或调整项目等级下限。
+          </p>
         </el-form-item>
-        <el-form-item label="标题">
+        <el-form-item label="任务标题">
           <el-input v-model="assignForm.title" placeholder="可选；默认为项目名称" />
         </el-form-item>
         <el-form-item label="提交截止时间">
@@ -963,5 +1015,8 @@ async function submitAssignFromProject() {
   color: #64748b;
   word-break: break-all;
   margin-bottom: 2px;
+}
+.projects-admin-table :deep(.wh-th-nowrap .cell) {
+  white-space: nowrap;
 }
 </style>

@@ -19,7 +19,9 @@ import com.workhours.mapper.PostMapper;
 import com.workhours.mapper.PostViewMapper;
 import com.workhours.mapper.UserMapper;
 import com.workhours.service.FileStorageService;
+import com.workhours.service.LevelTierService;
 import com.workhours.service.NotificationService;
+import com.workhours.service.SystemSettingService;
 import com.workhours.util.CurrentUser;
 import lombok.Data;
 import lombok.RequiredArgsConstructor;
@@ -50,6 +52,14 @@ public class ForumController {
     private final PostViewMapper postViewMapper;
     private final NotificationService notificationService;
     private final UserMapper userMapper;
+    private final LevelTierService levelTierService;
+    private final SystemSettingService systemSettingService;
+
+    /** 论坛评论框随机占位文案（员工/管理员发帖详情页，值在「系统设置」中配置） */
+    @GetMapping("/comment-placeholders")
+    public R<List<String>> commentPlaceholders() {
+        return R.ok(systemSettingService.getForumCommentPlaceholders());
+    }
 
     @GetMapping("/hot")
     public R<List<Map<String, Object>>> hot(@RequestParam(defaultValue = "8") int limit) {
@@ -162,7 +172,9 @@ public class ForumController {
     public R<List<Map<String, Object>>> comments(@PathVariable Long id) {
         List<Comment> list = commentMapper.selectList(
                 new LambdaQueryWrapper<Comment>().eq(Comment::getPostId, id).orderByAsc(Comment::getId));
-        return R.ok(list.stream().map(this::commentVo).collect(Collectors.toList()));
+        java.util.Set<Long> uids = list.stream().map(Comment::getUserId).filter(Objects::nonNull).collect(Collectors.toSet());
+        Map<Long, User> userMap = batchUsers(uids);
+        return R.ok(list.stream().map(c -> commentVo(c, userMap)).collect(Collectors.toList()));
     }
 
     @PostMapping("/{id}/comments")
@@ -197,7 +209,8 @@ public class ForumController {
             }
         }
 
-        return R.ok(commentVo(c));
+        Comment saved = commentMapper.selectById(c.getId());
+        return R.ok(commentVo(saved));
     }
 
     @PutMapping("/{postId}/comments/{commentId}")
@@ -210,17 +223,23 @@ public class ForumController {
         }
         c.setContent(body.getContent());
         commentMapper.updateById(c);
-        return R.ok(commentVo(commentMapper.selectById(commentId)));
+        Comment updated = commentMapper.selectById(commentId);
+        return R.ok(commentVo(updated, batchUsers(updated.getUserId() != null ? Set.of(updated.getUserId()) : Set.of())));
     }
 
     @DeleteMapping("/{postId}/comments/{commentId}")
-    @PreAuthorize("hasRole('ADMIN')")
-    public R<Void> adminDeleteComment(@PathVariable Long postId, @PathVariable Long commentId) {
+    public R<Void> deleteComment(@PathVariable Long postId, @PathVariable Long commentId) {
         Comment c = commentMapper.selectById(commentId);
         if (c == null || !postId.equals(c.getPostId())) {
             return R.fail("评论不存在");
         }
-        commentMapper.deleteById(commentId);
+        Long uid = CurrentUser.id();
+        User me = userMapper.selectById(uid);
+        boolean admin = me != null && Roles.ADMIN.equals(me.getRole());
+        if (!admin && (c.getUserId() == null || !c.getUserId().equals(uid))) {
+            return R.fail("无权删除");
+        }
+        deleteCommentSubtree(postId, commentId);
         return R.ok();
     }
 
@@ -391,6 +410,7 @@ public class ForumController {
         x.put("id", f.getId());
         x.put("fileType", f.getFileType());
         x.put("fileHash", f.getFileHash());
+        x.put("objectKey", f.getObjectKey());
         x.put("originalName", f.getOriginalName());
         x.put("fileSize", f.getFileSize());
         x.put("url", fileStorageService.publicUrl(f.getObjectKey()));
@@ -449,7 +469,41 @@ public class ForumController {
         return m;
     }
 
-    private Map<String, Object> commentVo(Comment c) {
+    private Map<Long, User> batchUsers(Set<Long> userIds) {
+        if (userIds == null || userIds.isEmpty()) {
+            return Map.of();
+        }
+        List<User> users = userMapper.selectList(new LambdaQueryWrapper<User>().in(User::getId, userIds));
+        return users.stream().collect(Collectors.toMap(User::getId, u -> u, (a, b) -> a));
+    }
+
+    private void deleteCommentSubtree(Long postId, Long commentId) {
+        List<Comment> children = commentMapper.selectList(
+                new LambdaQueryWrapper<Comment>()
+                        .eq(Comment::getPostId, postId)
+                        .eq(Comment::getParentId, commentId));
+        for (Comment ch : children) {
+            deleteCommentSubtree(postId, ch.getId());
+        }
+        commentMapper.deleteById(commentId);
+    }
+
+    private String resolveAvatarPublicUrl(User u) {
+        if (u == null || u.getAvatar() == null || u.getAvatar().isBlank()) {
+            return null;
+        }
+        String a = u.getAvatar().trim();
+        // 已是浏览器可用的相对路径（如本系统 /api/files/public?k=）
+        if (a.startsWith("/")) {
+            return a;
+        }
+        if (a.startsWith("http://") || a.startsWith("https://")) {
+            return a;
+        }
+        return fileStorageService.publicUrl(a);
+    }
+
+    private Map<String, Object> commentVo(Comment c, Map<Long, User> userMap) {
         Map<String, Object> m = new HashMap<>();
         m.put("id", c.getId());
         m.put("postId", c.getPostId());
@@ -457,7 +511,21 @@ public class ForumController {
         m.put("userId", c.getUserId());
         m.put("content", c.getContent());
         m.put("createdAt", c.getCreatedAt());
+        User u = c.getUserId() != null ? userMap.get(c.getUserId()) : null;
+        m.put("authorName", u != null ? u.getUsername() : null);
+        m.put("levelLabel", u != null ? levelTierService.labelForUserScore(u.getLevelScore()) : null);
+        m.put("authorAvatar", u != null ? resolveAvatarPublicUrl(u) : null);
         return m;
+    }
+
+    private Map<String, Object> commentVo(Comment c) {
+        if (c == null) {
+            return Map.of();
+        }
+        if (c.getUserId() == null) {
+            return commentVo(c, Map.of());
+        }
+        return commentVo(c, batchUsers(Set.of(c.getUserId())));
     }
 
     @Data

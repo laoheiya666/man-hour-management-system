@@ -1,5 +1,7 @@
 server:
   port: 8080
+  # 显式监听所有网卡，便于局域网/其他机器访问（非仅 127.0.0.1）
+  address: 0.0.0.0
   tomcat:
     # 与 spring.servlet.multipart 对齐，避免大快传/压缩包被 Tomcat 默认限制切断导致前端 Network Error
     max-http-form-post-size: 120MB

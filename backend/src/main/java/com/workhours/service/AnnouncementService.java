@@ -2,6 +2,10 @@ package com.workhours.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.workhours.common.BusinessException;
+import com.workhours.dto.AnnouncementAttachmentPayload;
 import com.workhours.dto.AnnouncementUserReadRow;
 import com.workhours.entity.Announcement;
 import com.workhours.mapper.AnnouncementMapper;
@@ -11,7 +15,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -19,9 +25,13 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AnnouncementService {
 
+    private static final int MAX_ATTACHMENTS = 40;
+
     private final AnnouncementMapper announcementMapper;
     private final UserAnnouncementReadMapper userAnnouncementReadMapper;
     private final JdbcTemplate jdbcTemplate;
+    private final NotificationService notificationService;
+    private final ObjectMapper objectMapper;
 
     public Page<Announcement> page(int page, int size, String keyword, Boolean mandatory) {
         LambdaQueryWrapper<Announcement> q = new LambdaQueryWrapper<>();
@@ -39,7 +49,8 @@ public class AnnouncementService {
 
     @Transactional
     public Announcement save(String title, String content, Boolean mandatory,
-                             Boolean pinned, Integer sortLevel, Boolean requireConfirm) {
+                             Boolean pinned, Integer sortLevel, Boolean requireConfirm,
+                             List<AnnouncementAttachmentPayload> attachments) {
         Announcement a = new Announcement();
         a.setTitle(title);
         a.setContent(content);
@@ -47,16 +58,27 @@ public class AnnouncementService {
         a.setPinned(pinned != null && pinned);
         a.setSortLevel(sortLevel != null ? sortLevel : 0);
         a.setRequireConfirm(requireConfirm != null ? requireConfirm : true);
+        a.setAttachmentsJson(serializeAttachments(attachments));
         announcementMapper.insert(a);
         if (Boolean.TRUE.equals(a.getPinned())) {
             clearOtherPins(a.getId());
+        }
+        String t = a.getTitle() != null ? a.getTitle() : "（无标题）";
+        notificationService.notifyAllEmployees(
+                "新公告：" + t,
+                "管理员发布了新公告，请到「公告」中查看。",
+                NotificationService.ANNOUNCEMENT,
+                a.getId());
+        if (Boolean.TRUE.equals(a.getMandatory())) {
+            notificationService.publishMandatoryRecheckForAllLoginUsers();
         }
         return a;
     }
 
     @Transactional
     public Announcement update(Long id, String title, String content, Boolean mandatory,
-                               Boolean pinned, Integer sortLevel, Boolean requireConfirm) {
+                               Boolean pinned, Integer sortLevel, Boolean requireConfirm,
+                               List<AnnouncementAttachmentPayload> attachments) {
         Announcement a = announcementMapper.selectById(id);
         if (a == null) {
             return null;
@@ -75,11 +97,27 @@ public class AnnouncementService {
         if (requireConfirm != null) {
             a.setRequireConfirm(requireConfirm);
         }
+        if (attachments != null) {
+            a.setAttachmentsJson(serializeAttachments(attachments));
+        }
         announcementMapper.updateById(a);
         if (Boolean.TRUE.equals(a.getPinned())) {
             clearOtherPins(a.getId());
         }
-        return announcementMapper.selectById(id);
+        a = announcementMapper.selectById(id);
+        if (Boolean.TRUE.equals(a.getMandatory())) {
+            userAnnouncementReadMapper.deleteByAnnouncementId(id);
+        }
+        String t = a.getTitle() != null ? a.getTitle() : "（无标题）";
+        notificationService.notifyAllEmployees(
+                "公告已更新：" + t,
+                "该公告内容已更新，请到「公告」中查看。",
+                NotificationService.ANNOUNCEMENT,
+                a.getId());
+        if (Boolean.TRUE.equals(a.getMandatory())) {
+            notificationService.publishMandatoryRecheckForAllLoginUsers();
+        }
+        return a;
     }
 
     private void clearOtherPins(Long keepId) {
@@ -88,6 +126,75 @@ public class AnnouncementService {
 
     public Announcement get(Long id) {
         return announcementMapper.selectById(id);
+    }
+
+    public List<Map<String, Object>> attachmentVoList(Announcement a) {
+        return attachmentVoList(a != null ? a.getAttachmentsJson() : null);
+    }
+
+    public List<Map<String, Object>> attachmentVoList(String attachmentsJson) {
+        if (attachmentsJson == null || attachmentsJson.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<Map<String, Object>> raw =
+                    objectMapper.readValue(attachmentsJson, new TypeReference<>() {
+                    });
+            if (raw == null) {
+                return List.of();
+            }
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Map<String, Object> row : raw) {
+                if (row == null) {
+                    continue;
+                }
+                out.add(row);
+            }
+            return out;
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private String serializeAttachments(List<AnnouncementAttachmentPayload> items) {
+        if (items == null || items.isEmpty()) {
+            return null;
+        }
+        if (items.size() > MAX_ATTACHMENTS) {
+            throw new BusinessException("公告附件最多 " + MAX_ATTACHMENTS + " 个");
+        }
+        List<Map<String, Object>> cleaned = new ArrayList<>();
+        for (AnnouncementAttachmentPayload p : items) {
+            if (p == null) {
+                continue;
+            }
+            String name = p.getName() != null ? p.getName().trim() : "";
+            String key = p.getObjectKey() != null ? p.getObjectKey().trim() : "";
+            if (name.isEmpty() || name.length() > 512) {
+                throw new BusinessException("附件名称须为 1～512 字符");
+            }
+            if (key.isEmpty() || key.contains("..") || key.contains("\n") || key.contains("\r")) {
+                throw new BusinessException("附件 objectKey 非法");
+            }
+            Map<String, Object> m = new LinkedHashMap<>();
+            m.put("name", name);
+            m.put("objectKey", key);
+            if (p.getUrl() != null && !p.getUrl().isBlank()) {
+                m.put("url", p.getUrl().trim());
+            }
+            if (p.getHash() != null && !p.getHash().isBlank()) {
+                m.put("hash", p.getHash().trim());
+            }
+            cleaned.add(m);
+        }
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        try {
+            return objectMapper.writeValueAsString(cleaned);
+        } catch (Exception e) {
+            throw new BusinessException("附件序列化失败");
+        }
     }
 
     private List<Announcement> listMandatoryOrdered() {
@@ -107,8 +214,8 @@ public class AnnouncementService {
             if (st == null) {
                 return false;
             }
-            // 新字段 confirmed_at；历史数据仅有 read_at 的视为已确认，避免升级后全员被挡在门外
-            return st.getConfirmedAt() != null || st.getReadAt() != null;
+            // 须确认的公告：仅认确认时间。打开详情会 recordView 写入 read_at，不能满足拦截条件，否则刷新即可绕过。
+            return st.getConfirmedAt() != null;
         }
         if (st == null) {
             return false;
@@ -150,6 +257,7 @@ public class AnnouncementService {
     @Transactional
     public void markRead(Long userId, Long announcementId) {
         userAnnouncementReadMapper.confirmRead(userId, announcementId);
+        notificationService.markReadAllForAnnouncementRef(userId, announcementId);
     }
 
     @Transactional

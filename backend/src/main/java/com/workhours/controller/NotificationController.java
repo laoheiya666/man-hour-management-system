@@ -67,6 +67,14 @@ public class NotificationController {
         return R.ok();
     }
 
+    @DeleteMapping("/{id}")
+    public R<Void> delete(@PathVariable Long id) {
+        if (!notificationService.deleteForUser(CurrentUser.id(), id)) {
+            return R.fail("通知不存在或无权删除");
+        }
+        return R.ok();
+    }
+
     /**
      * 员工打开任务详情后调用：将该任务相关的未读通知一并标记为已读（清除铃铛角标逻辑与用户“已查看任务”对齐）。
      */

@@ -2,9 +2,11 @@ package com.workhours.service;
 
 import com.workhours.common.BusinessException;
 import com.workhours.constant.Roles;
+import com.workhours.constant.TaskStatus;
 import com.workhours.entity.Task;
 import com.workhours.entity.User;
 import com.workhours.entity.WorkLog;
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.workhours.mapper.TaskMapper;
 import com.workhours.mapper.UserMapper;
 import com.workhours.mapper.WorkLogMapper;
@@ -41,6 +43,14 @@ public class WorkLogAdminService {
         Task t = taskMapper.selectById(taskId);
         if (t == null) {
             throw new BusinessException("任务不存在");
+        }
+        long activeOnProject =
+                taskMapper.selectCount(
+                        new LambdaQueryWrapper<Task>()
+                                .eq(Task::getProjectId, t.getProjectId())
+                                .notIn(Task::getStatus, TaskStatus.EXPIRED, TaskStatus.CANCELLED));
+        if (activeOnProject > 0) {
+            throw new BusinessException("项目已分配任务，不可手工新增工时记录，请通过工时协商中心调整");
         }
         WorkLog wl = new WorkLog();
         wl.setTaskId(taskId);

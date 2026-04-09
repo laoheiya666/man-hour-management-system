@@ -10,7 +10,6 @@ import TaskDeliveryFlowPanel from '@/components/task/TaskDeliveryFlowPanel.vue'
 import { useDisplaySettingsStore } from '@/stores/displaySettings'
 import { useTaskRemain } from '@/composables/useTaskRemain'
 import { taskStatusLabel, taskStatusTagProps } from '@/utils/taskStatus'
-import { suggestedApproveHoursFromTaskTimes } from '@/utils/taskHours'
 import {
   extOf,
   isImageName,
@@ -46,8 +45,6 @@ const sendBackOpen = ref(false)
 const sendBackForm = reactive({
   reason: '',
   reworkDeadline: '' as string,
-  /** 可选：员工下次审核通过时按此工时（小时）入账 */
-  nextApproveHours: undefined as number | undefined,
 })
 const sendBackLoading = ref(false)
 
@@ -56,9 +53,14 @@ function fmtDateTime(s?: string | null) {
   return s.replace('T', ' ').replace(/\.\d+$/, '').trim()
 }
 
-function fmtStdHour(v: Task['stdWorkHour']) {
+function fmtStdHour(v: Task['stdWorkHour'] | null | undefined) {
   if (v === undefined || v === null || v === '') return '—'
-  return `${v} 小时（分配时快照，可作参考；入账工时可由打回约定或起止时间覆盖）`
+  return `${v} 小时`
+}
+
+function fmtHourSimple(v: Task['negotiationBaselineHours'] | Task['initialWorkHours'] | null | undefined) {
+  if (v === undefined || v === null || v === '') return '—'
+  return `${v} 小时`
 }
 
 function fmtSec(s: number | null) {
@@ -70,7 +72,7 @@ function fmtSec(s: number | null) {
 }
 
 function downloadAttachment(row: TaskAttachmentVo) {
-  triggerFileDownload(resolveFileUrl(row.url), row.originalName || 'download')
+  triggerFileDownload(row.url || '', row.originalName || 'download', row.objectKey)
 }
 
 async function load() {
@@ -199,10 +201,6 @@ async function quickApprove() {
 function openSendBack() {
   sendBackForm.reason = ''
   sendBackForm.reworkDeadline = ''
-  sendBackForm.nextApproveHours = suggestedApproveHoursFromTaskTimes(
-    task.value?.startTime,
-    task.value?.endTime
-  )
   sendBackOpen.value = true
 }
 
@@ -217,10 +215,6 @@ async function submitSendBack() {
     await tasksApi.sendBackTask(task.value.id, {
       reason: sendBackForm.reason,
       reworkDeadline: sendBackForm.reworkDeadline || undefined,
-      nextApproveHours:
-        sendBackForm.nextApproveHours != null && sendBackForm.nextApproveHours > 0
-          ? sendBackForm.nextApproveHours
-          : null,
     })
     ElMessage.success('已打回')
     sendBackOpen.value = false
@@ -338,19 +332,26 @@ onMounted(() => {
           <el-descriptions-item label="任务 ID">{{ task.id }}</el-descriptions-item>
           <el-descriptions-item label="项目 ID">{{ task.projectId ?? '—' }}</el-descriptions-item>
           <el-descriptions-item label="负责人 ID">{{ task.assigneeId ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="标题">{{ task.title }}</el-descriptions-item>
+          <el-descriptions-item label="任务标题">{{ task.title }}</el-descriptions-item>
           <el-descriptions-item label="状态">
             <el-tag v-bind="taskStatusTagProps(task.status, displaySettings.taskStatusUi)">{{
               taskStatusLabel(task.status)
             }}</el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="项目">{{ task.projectName ?? '—' }}</el-descriptions-item>
+          <el-descriptions-item label="项目名称">{{ task.projectName ?? '—' }}</el-descriptions-item>
           <el-descriptions-item label="负责人">{{ task.assigneeName ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="标准工时">
+          <el-descriptions-item label="初次工时（分配时）">
             <div class="flex items-center gap-2 flex-wrap">
               <span>{{ fmtStdHour(task.stdWorkHour) }}</span>
+              <span class="text-xs text-slate-400">任务下发时从项目锁定</span>
             </div>
           </el-descriptions-item>
+          <el-descriptions-item label="当前约定工时（协商后）">{{
+            fmtHourSimple(task.negotiationBaselineHours)
+          }}</el-descriptions-item>
+          <el-descriptions-item label="项目最后完成工时（实际结算）">{{
+            fmtHourSimple(task.projectSettlementWorkHours)
+          }}</el-descriptions-item>
           <el-descriptions-item label="返工轮次">
             <div class="flex items-center gap-2 flex-wrap">
               <span>{{ task.reworkRound ?? 0 }}</span>
@@ -529,21 +530,6 @@ onMounted(() => {
             value-format="YYYY-MM-DD HH:mm:ss"
             class="!w-full"
           />
-        </el-form-item>
-        <el-form-item label="下次审核通过计入工时（可选，小时）">
-          <el-input-number
-            v-model="sendBackForm.nextApproveHours"
-            :min="0.01"
-            :max="1000"
-            :precision="2"
-            :step="0.5"
-            placeholder="默认已按当前起止时间推算参考值，可改"
-            class="!w-full"
-            controls-position="right"
-          />
-          <p class="text-xs text-slate-500 m-0 mt-1">
-            打开时已填入按本次提交起止时间推算的参考工时；可修改。指定后员工审核通过时按此数值入账（覆盖起止时间推算）；员工「接受打回」时将收到工时约定提醒。
-          </p>
         </el-form-item>
       </el-form>
       <template #footer>

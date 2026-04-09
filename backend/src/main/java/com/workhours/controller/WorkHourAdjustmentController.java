@@ -2,7 +2,10 @@ package com.workhours.controller;
 
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.workhours.common.R;
+import com.workhours.constant.Roles;
+import com.workhours.entity.User;
 import com.workhours.entity.WorkHourAdjustment;
+import com.workhours.mapper.UserMapper;
 import com.workhours.service.WorkHourAdjustmentService;
 import com.workhours.util.CurrentUser;
 import lombok.Data;
@@ -21,22 +24,43 @@ import java.util.stream.Collectors;
 public class WorkHourAdjustmentController {
 
     private final WorkHourAdjustmentService workHourAdjustmentService;
+    private final UserMapper userMapper;
 
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")
-    public R<WorkHourAdjustment> create(@RequestBody CreateBody body) {
-        return R.ok(workHourAdjustmentService.createRequest(body.getTaskId(), body.getNewHours(), body.getReason()));
+    public R<Map<String, Object>> create(@RequestBody CreateBody body) {
+        WorkHourAdjustment a =
+                workHourAdjustmentService.createRequest(
+                        body.getTaskId(),
+                        body.getNewHours(),
+                        body.getReason(),
+                        body.getReasonHtml(),
+                        body.getAttachmentsJson());
+        return R.ok(workHourAdjustmentService.toApiVo(a));
     }
 
     @PostMapping("/employee-request")
-    public R<WorkHourAdjustment> employeeRequest(@RequestBody EmployeeRequestBody body) {
-        return R.ok(workHourAdjustmentService.createEmployeeRequest(body.getTaskId(), body.getNewHours(), body.getReason()));
+    public R<Map<String, Object>> employeeRequest(@RequestBody EmployeeRequestBody body) {
+        WorkHourAdjustment a =
+                workHourAdjustmentService.createEmployeeRequest(
+                        body.getTaskId(),
+                        body.getNewHours(),
+                        body.getReason(),
+                        body.getReasonHtml(),
+                        body.getAttachmentsJson());
+        return R.ok(workHourAdjustmentService.toApiVo(a));
     }
 
     @PostMapping("/{id}/admin-review")
     @PreAuthorize("hasRole('ADMIN')")
-    public R<WorkHourAdjustment> adminReview(@PathVariable Long id, @RequestBody AdminReviewBody body) {
-        return R.ok(workHourAdjustmentService.adminReviewEmployeeRequest(id, body.isApprove(), body.getDeclineReason()));
+    public R<Map<String, Object>> adminReview(@PathVariable Long id, @RequestBody AdminReviewBody body) {
+        WorkHourAdjustment a =
+                workHourAdjustmentService.adminReviewEmployeeRequest(
+                        id,
+                        body.isApprove(),
+                        body.getDeclineReason(),
+                        body.getDeclineReasonHtml());
+        return R.ok(workHourAdjustmentService.toApiVo(a));
     }
 
     @GetMapping("/my-requests")
@@ -46,7 +70,11 @@ public class WorkHourAdjustmentController {
     ) {
         Page<WorkHourAdjustment> p = workHourAdjustmentService.pageMyEmployeeRequests(CurrentUser.id(), page, size);
         Map<String, Object> res = new HashMap<>();
-        res.put("records", p.getRecords());
+        res.put(
+                "records",
+                p.getRecords().stream()
+                        .map(workHourAdjustmentService::toApiVo)
+                        .collect(Collectors.toList()));
         res.put("total", p.getTotal());
         res.put("content", res.get("records"));
         return R.ok(res);
@@ -59,15 +87,33 @@ public class WorkHourAdjustmentController {
     ) {
         Page<WorkHourAdjustment> p = workHourAdjustmentService.pageForUser(CurrentUser.id(), page, size);
         Map<String, Object> res = new HashMap<>();
-        res.put("records", p.getRecords());
+        res.put(
+                "records",
+                p.getRecords().stream()
+                        .map(workHourAdjustmentService::toApiVo)
+                        .collect(Collectors.toList()));
         res.put("total", p.getTotal());
-        res.put("content", p.getRecords());
+        res.put("content", res.get("records"));
         return R.ok(res);
     }
 
+    @GetMapping("/{id}")
+    public R<Map<String, Object>> detail(@PathVariable Long id) {
+        User viewer = userMapper.selectById(CurrentUser.id());
+        boolean admin = viewer != null && Roles.ADMIN.equals(viewer.getRole());
+        WorkHourAdjustment a = workHourAdjustmentService.getVisible(id, CurrentUser.id(), admin);
+        return R.ok(workHourAdjustmentService.toApiVo(a));
+    }
+
     @PostMapping("/{id}/respond")
-    public R<WorkHourAdjustment> respond(@PathVariable Long id, @RequestBody RespondBody body) {
-        return R.ok(workHourAdjustmentService.respond(id, body.isConfirm()));
+    public R<Map<String, Object>> respond(@PathVariable Long id, @RequestBody RespondBody body) {
+        WorkHourAdjustment a =
+                workHourAdjustmentService.respond(
+                        id,
+                        body.isConfirm(),
+                        body.getRejectReason(),
+                        body.getRejectReasonHtml());
+        return R.ok(workHourAdjustmentService.toApiVo(a));
     }
 
     @GetMapping
@@ -82,25 +128,14 @@ public class WorkHourAdjustmentController {
     ) {
         Page<WorkHourAdjustment> p = workHourAdjustmentService.pageAdmin(page, size, status, taskId, userId, keyword);
         Map<String, Object> res = new HashMap<>();
-        res.put("records", p.getRecords().stream().map(this::toVo).collect(Collectors.toList()));
+        res.put(
+                "records",
+                p.getRecords().stream()
+                        .map(workHourAdjustmentService::toApiVo)
+                        .collect(Collectors.toList()));
         res.put("total", p.getTotal());
         res.put("content", res.get("records"));
         return R.ok(res);
-    }
-
-    private Map<String, Object> toVo(WorkHourAdjustment a) {
-        Map<String, Object> m = new HashMap<>();
-        m.put("id", a.getId());
-        m.put("taskId", a.getTaskId());
-        m.put("userId", a.getUserId());
-        m.put("oldHours", a.getOldHours());
-        m.put("newHours", a.getNewHours());
-        m.put("reason", a.getReason());
-        m.put("status", a.getStatus());
-        m.put("createdAt", a.getCreatedAt());
-        m.put("initiator", a.getInitiator());
-        m.put("adminApproverId", a.getAdminApproverId());
-        return m;
     }
 
     @Data
@@ -108,6 +143,8 @@ public class WorkHourAdjustmentController {
         private Long taskId;
         private BigDecimal newHours;
         private String reason;
+        private String reasonHtml;
+        private String attachmentsJson;
     }
 
     @Data
@@ -115,16 +152,21 @@ public class WorkHourAdjustmentController {
         private Long taskId;
         private BigDecimal newHours;
         private String reason;
+        private String reasonHtml;
+        private String attachmentsJson;
     }
 
     @Data
     public static class AdminReviewBody {
         private boolean approve;
         private String declineReason;
+        private String declineReasonHtml;
     }
 
     @Data
     public static class RespondBody {
         private boolean confirm;
+        private String rejectReason;
+        private String rejectReasonHtml;
     }
 }

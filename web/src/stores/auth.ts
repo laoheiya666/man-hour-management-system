@@ -35,7 +35,9 @@ export const useAuthStore = defineStore('auth', () => {
           role: res.user.role,
           displayName: res.user.displayName,
         }
-      } else {
+      }
+      // 始终拉取 /me，保证头像等字段与数据库一致（登录响应 user 仅含基础字段）
+      if (t) {
         await fetchMe()
       }
       return true
@@ -60,7 +62,8 @@ export const useAuthStore = defineStore('auth', () => {
           role: res.user.role as Role,
           displayName: res.user.displayName,
         }
-      } else {
+      }
+      if (t) {
         await fetchMe()
       }
       return true

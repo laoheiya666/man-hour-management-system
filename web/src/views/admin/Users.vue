@@ -1,9 +1,14 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { Camera } from '@element-plus/icons-vue'
+import type { UploadRequestOptions } from 'element-plus'
 import * as usersApi from '@/api/users'
 import type { User } from '@/api/users'
+import { uploadFile } from '@/api/files'
 import { normalizePage } from '@/utils/pageData'
+import { adminListRowSeq } from '@/utils/adminListSeq'
+import { resolveFileUrl } from '@/utils/fileUrl'
 
 const loading = ref(false)
 const rows = ref<User[]>([])
@@ -20,8 +25,17 @@ const form = reactive({
   password: '',
   role: 'USER' as string,
   levelScore: 0,
+  /** 编辑时头像存储路径或 URL（仅展示与上传回写） */
+  avatar: '' as string,
 })
 const saving = ref(false)
+const avatarUploading = ref(false)
+
+const editAvatarSrc = computed(() => {
+  const a = form.avatar?.trim()
+  if (!a) return undefined
+  return resolveFileUrl(a) || undefined
+})
 
 async function load() {
   loading.value = true
@@ -69,6 +83,7 @@ function openCreate() {
   form.password = '123456'
   form.role = 'USER'
   form.levelScore = 10
+  form.avatar = ''
   dialogVisible.value = true
 }
 
@@ -79,7 +94,39 @@ function openEdit(row: User) {
   form.password = ''
   form.role = row.role
   form.levelScore = row.levelScore ?? 0
+  form.avatar = row.avatar?.trim() ? String(row.avatar) : ''
   dialogVisible.value = true
+}
+
+async function onAdminAvatarRequest(opt: UploadRequestOptions) {
+  if (editingId.value == null) {
+    ElMessage.warning('请先保存用户后再试')
+    return
+  }
+  const raw = opt.file as File
+  if (!raw) return
+  avatarUploading.value = true
+  try {
+    const res = await uploadFile(raw)
+    let urlToSave = (res.url && res.url.trim()) || ''
+    if (!urlToSave && res.objectKey) {
+      urlToSave = `/api/files/public?k=${encodeURIComponent(res.objectKey)}`
+    }
+    if (!urlToSave) {
+      throw new Error('上传未返回访问地址')
+    }
+    await usersApi.updateUserAvatar(editingId.value, urlToSave)
+    form.avatar = urlToSave
+    await load()
+    ElMessage.success('头像已更新')
+    opt.onSuccess?.(res as never)
+  } catch (e: unknown) {
+    ElMessage.error(e instanceof Error ? e.message : '上传失败')
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    opt.onError?.(e as any)
+  } finally {
+    avatarUploading.value = false
+  }
 }
 
 async function save() {
@@ -150,7 +197,17 @@ async function remove(row: User) {
       <el-button type="primary" @click="search">查询</el-button>
     </div>
     <el-table v-loading="loading" :data="rows" stripe empty-text="暂无数据">
-      <el-table-column prop="id" label="ID" width="80" />
+      <el-table-column label="序列" width="72" align="center">
+        <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
+      </el-table-column>
+      <el-table-column prop="id" label="用户ID" width="88" />
+      <el-table-column label="头像" width="72" align="center">
+        <template #default="{ row }">
+          <el-avatar :size="36" :src="row.avatar ? resolveFileUrl(row.avatar) : undefined" class="!bg-slate-200">
+            {{ row.username?.[0] || 'U' }}
+          </el-avatar>
+        </template>
+      </el-table-column>
       <el-table-column prop="username" label="用户名" min-width="140" />
       <el-table-column prop="displayName" label="显示名" width="120" />
       <el-table-column label="等级分" width="100">
@@ -203,6 +260,23 @@ async function remove(row: User) {
         </el-form-item>
         <el-form-item v-if="dialogMode === 'edit'" label="新密码">
           <el-input v-model="form.password" type="password" show-password placeholder="留空表示不修改密码" clearable />
+        </el-form-item>
+        <el-form-item v-if="dialogMode === 'edit'" label="头像">
+          <div class="flex flex-wrap items-center gap-3">
+            <el-avatar :size="64" :src="editAvatarSrc" class="!bg-slate-200">
+              {{ form.username?.[0] || 'U' }}
+            </el-avatar>
+            <div class="flex flex-col gap-1">
+              <el-upload
+                :show-file-list="false"
+                :http-request="onAdminAvatarRequest"
+                :disabled="avatarUploading"
+              >
+                <el-button type="primary" plain :loading="avatarUploading" :icon="Camera">上传头像</el-button>
+              </el-upload>
+              <span class="text-xs text-slate-500">任意文件均可上传为头像 URL；非图片可能无法在圆框内预览。保存前即生效。</span>
+            </div>
+          </div>
         </el-form-item>
         <el-form-item label="角色">
           <el-select v-model="form.role" class="!w-full">

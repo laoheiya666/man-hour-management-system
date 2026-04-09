@@ -1,8 +1,9 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
-  readonly VITE_API_BASE: string
-  readonly VITE_WS_BASE: string
+  /** 为空或未设置时，开发环境走当前页面同源 + Vite 代理 */
+  readonly VITE_API_BASE?: string
+  readonly VITE_WS_BASE?: string
 }
 
 interface ImportMeta {

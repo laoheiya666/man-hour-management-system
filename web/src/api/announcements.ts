@@ -6,6 +6,13 @@ export interface AnnouncementStats {
   confirmedReaders?: number
 }
 
+export interface AnnouncementAttachment {
+  name: string
+  objectKey: string
+  url?: string
+  hash?: string
+}
+
 export interface AnnouncementRow {
   id: number
   title: string
@@ -16,6 +23,7 @@ export interface AnnouncementRow {
   requireConfirm?: boolean
   updateTime?: string
   stats?: AnnouncementStats
+  attachments?: AnnouncementAttachment[]
 }
 
 export interface MandatoryBlockingBrief {
@@ -62,6 +70,7 @@ export async function createAnnouncement(body: {
   pinned?: boolean
   sortLevel?: number
   requireConfirm?: boolean
+  attachments?: AnnouncementAttachment[] | null
 }) {
   const { data } = await http.post<AnnouncementRow>('/api/announcements', body)
   return data
@@ -76,6 +85,7 @@ export async function updateAnnouncement(
     pinned?: boolean
     sortLevel?: number
     requireConfirm?: boolean
+    attachments?: AnnouncementAttachment[] | null
   }
 ) {
   const { data } = await http.put<AnnouncementRow>(`/api/announcements/${id}`, body)

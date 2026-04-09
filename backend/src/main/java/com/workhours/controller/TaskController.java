@@ -3,6 +3,7 @@ package com.workhours.controller;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.workhours.common.R;
 import com.workhours.constant.Roles;
+import com.workhours.constant.WorkbenchPeriod;
 import com.workhours.entity.Task;
 import com.workhours.entity.TaskFile;
 import com.workhours.entity.User;
@@ -14,7 +15,6 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
-import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
@@ -27,6 +27,15 @@ public class TaskController {
 
     private final TaskService taskService;
     private final UserMapper userMapper;
+
+    /**
+     * 员工工作台统计；period：DAY|MONTH|QUARTER|YEAR|ALL（默认 DAY），控制入账工时与完成任务数的统计窗口
+     */
+    @GetMapping("/me/workbench")
+    @PreAuthorize("hasRole('USER')")
+    public R<Map<String, Object>> myWorkbench(@RequestParam(defaultValue = "DAY") String period) {
+        return R.ok(taskService.employeeWorkbenchStats(CurrentUser.id(), WorkbenchPeriod.fromParam(period)));
+    }
 
     @GetMapping("/{id}")
     public R<Map<String, Object>> getOne(@PathVariable Long id) {
@@ -46,14 +55,31 @@ public class TaskController {
             @RequestParam(required = false) Long projectId,
             @RequestParam(required = false) Long assigneeId,
             @RequestParam(required = false) String status,
-            @RequestParam(required = false) String keyword
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) String projectKeyword,
+            @RequestParam(required = false) Boolean activeOnly,
+            @RequestParam(required = false) Boolean negotiationPick,
+            @RequestParam(required = false) String sortBy,
+            @RequestParam(required = false) String sortOrder
     ) {
         User viewer = userMapper.selectById(CurrentUser.id());
         boolean employeeList = viewer != null && Roles.USER.equals(viewer.getRole());
         if (employeeList) {
             assigneeId = CurrentUser.id();
         }
-        Page<Task> p = taskService.page(page, size, projectId, assigneeId, status, keyword);
+        Page<Task> p =
+                taskService.page(
+                        page,
+                        size,
+                        projectId,
+                        assigneeId,
+                        status,
+                        keyword,
+                        projectKeyword,
+                        activeOnly,
+                        negotiationPick,
+                        sortBy,
+                        sortOrder);
         Map<String, Object> res = new HashMap<>();
         if (employeeList) {
             res.put("records", p.getRecords().stream().map(taskService::toEmployeeVo).collect(Collectors.toList()));
@@ -175,8 +201,7 @@ public class TaskController {
     @PreAuthorize("hasRole('ADMIN')")
     public R<Map<String, Object>> sendBack(@PathVariable Long id, @RequestBody SendBackBody body) {
         LocalDateTime dl = body.getReworkDeadline() != null ? LocalDateTime.parse(body.getReworkDeadline().replace(" ", "T")) : null;
-        BigDecimal nh = body.getNextApproveHours();
-        return R.ok(taskService.toVo(taskService.sendBack(id, body.getReason(), dl, nh)));
+        return R.ok(taskService.toVo(taskService.sendBack(id, body.getReason(), dl)));
     }
 
     @GetMapping("/{id}/remain")
@@ -230,8 +255,6 @@ public class TaskController {
     public static class SendBackBody {
         private String reason;
         private String reworkDeadline;
-        /** 可选：返工完成后下次审核通过时按此工时（小时）入账；不传则仍按实际上下文计算 */
-        private BigDecimal nextApproveHours;
     }
 
     @Data

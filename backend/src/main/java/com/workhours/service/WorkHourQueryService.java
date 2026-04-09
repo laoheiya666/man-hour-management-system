@@ -66,6 +66,8 @@ public class WorkHourQueryService {
 
     private final ProjectMapper projectMapper;
 
+    private final TaskService taskService;
+
 
 
     public Page<Map<String, Object>> pageEnriched(
@@ -168,7 +170,77 @@ public class WorkHourQueryService {
 
     }
 
-
+    /**
+     * 与 {@link #pageEnriched} 相同筛选条件下的：本段入账工时（actual_hours）求和、返工次数列求和（与表格逐行展示的任务返工轮次相加一致，同一任务多行会重复计入）。
+     */
+    public Map<String, Object> aggregateFiltered(
+            Long filterUserId,
+            Long taskId,
+            String keyword,
+            String taskTitle,
+            String projectTitle,
+            LocalDateTime projectCreatedFrom,
+            LocalDateTime projectCreatedTo,
+            LocalDateTime taskAssignedFrom,
+            LocalDateTime taskAssignedTo,
+            String assigneeKeyword,
+            Integer reworkRound,
+            BigDecimal hoursMin,
+            BigDecimal hoursMax,
+            String remark,
+            LocalDateTime createdFrom,
+            LocalDateTime createdTo,
+            Long currentUserId,
+            boolean admin) {
+        LambdaQueryWrapper<WorkLog> q = buildQuery(
+                filterUserId,
+                taskId,
+                keyword,
+                taskTitle,
+                projectTitle,
+                projectCreatedFrom,
+                projectCreatedTo,
+                taskAssignedFrom,
+                taskAssignedTo,
+                assigneeKeyword,
+                reworkRound,
+                hoursMin,
+                hoursMax,
+                remark,
+                createdFrom,
+                createdTo,
+                currentUserId,
+                admin);
+        q.select(WorkLog::getTaskId, WorkLog::getActualHours);
+        List<WorkLog> logs = workLogMapper.selectList(q);
+        BigDecimal sumHours = BigDecimal.ZERO;
+        for (WorkLog wl : logs) {
+            if (wl.getActualHours() != null) {
+                sumHours = sumHours.add(wl.getActualHours());
+            }
+        }
+        Set<Long> tids = logs.stream()
+                .map(WorkLog::getTaskId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, Integer> reworkByTask = new java.util.HashMap<>();
+        if (!tids.isEmpty()) {
+            List<Task> tasks = taskMapper.selectList(new LambdaQueryWrapper<Task>().in(Task::getId, tids));
+            for (Task t : tasks) {
+                reworkByTask.put(t.getId(), t.getReworkRound() != null ? t.getReworkRound() : 0);
+            }
+        }
+        long sumRework = 0;
+        for (WorkLog wl : logs) {
+            if (wl.getTaskId() != null) {
+                sumRework += reworkByTask.getOrDefault(wl.getTaskId(), 0);
+            }
+        }
+        Map<String, Object> out = new java.util.HashMap<>();
+        out.put("filteredSumHours", sumHours);
+        out.put("filteredSumRework", sumRework);
+        return out;
+    }
 
     public List<Map<String, Object>> listAllEnrichedForExport(
 
@@ -450,13 +522,17 @@ public class WorkHourQueryService {
 
         if (taskTitle != null && !taskTitle.isBlank()) {
 
+            String tt = taskTitle.trim();
+
             List<Task> byTitle = taskMapper.selectList(
 
-                    new LambdaQueryWrapper<Task>().like(Task::getTitle, taskTitle.trim())
+                    new LambdaQueryWrapper<Task>().like(Task::getTitle, tt)
 
             );
 
             Set<Long> ids = byTitle.stream().map(Task::getId).collect(Collectors.toCollection(HashSet::new));
+
+            addTasksMatchingNumericId(tt, ids);
 
             constrainedTaskIds = intersectTaskIds(constrainedTaskIds, ids);
 
@@ -644,6 +720,8 @@ public class WorkHourQueryService {
 
         Set<Long> taskIds = new HashSet<>();
 
+        addTasksMatchingNumericId(kw, taskIds);
+
         List<Task> byTitle = taskMapper.selectList(new LambdaQueryWrapper<Task>().like(Task::getTitle, kw));
 
         for (Task t : byTitle) {
@@ -682,6 +760,27 @@ public class WorkHourQueryService {
 
 
 
+    /** 纯数字串时按任务主键精确匹配，便于「任务ID」检索。 */
+    private void addTasksMatchingNumericId(String s, Set<Long> into) {
+        if (s == null || !s.matches("^\\d{1,18}$")) {
+            return;
+        }
+        try {
+            long id = Long.parseLong(s.trim());
+            if (id <= 0) {
+                return;
+            }
+            Task t = taskMapper.selectById(id);
+            if (t != null) {
+                into.add(t.getId());
+            }
+        } catch (NumberFormatException ignored) {
+            // ignore
+        }
+    }
+
+
+
     private List<Map<String, Object>> enrichRecords(List<WorkLog> rec) {
 
         if (rec.isEmpty()) {
@@ -708,6 +807,10 @@ public class WorkHourQueryService {
 
                         .stream().collect(Collectors.toMap(Project::getId, p -> p, (a, b) -> a));
 
+        Map<Long, BigDecimal> settlementByProject =
+                taskService.batchComputeLastCompletedWorkHours(
+                        projectMap.isEmpty() ? Set.of() : projectMap.keySet());
+
         Map<Long, User> userMap = userIds.isEmpty() ? Map.of() :
 
                 userMapper.selectList(new LambdaQueryWrapper<User>().in(User::getId, userIds))
@@ -720,7 +823,7 @@ public class WorkHourQueryService {
 
         for (WorkLog wl : rec) {
 
-            rows.add(toVo(wl, taskMap, projectMap, userMap));
+            rows.add(toVo(wl, taskMap, projectMap, userMap, settlementByProject));
 
         }
 
@@ -730,7 +833,12 @@ public class WorkHourQueryService {
 
 
 
-    private Map<String, Object> toVo(WorkLog wl, Map<Long, Task> taskMap, Map<Long, Project> projectMap, Map<Long, User> userMap) {
+    private Map<String, Object> toVo(
+            WorkLog wl,
+            Map<Long, Task> taskMap,
+            Map<Long, Project> projectMap,
+            Map<Long, User> userMap,
+            Map<Long, BigDecimal> settlementByProject) {
 
         Map<String, Object> m = new java.util.HashMap<>();
 
@@ -741,6 +849,8 @@ public class WorkHourQueryService {
         m.put("userId", wl.getUserId());
 
         m.put("hours", wl.getActualHours());
+
+        m.put("initialWorkHours", wl.getActualHours());
 
         m.put("workDate", wl.getCreatedAt());
 
@@ -773,6 +883,7 @@ public class WorkHourQueryService {
         Task t = taskMap.get(wl.getTaskId());
 
         m.put("taskTitle", t != null ? t.getTitle() : null);
+        m.put("taskStatus", t != null ? t.getStatus() : null);
 
         m.put("reworkRound", t != null ? t.getReworkRound() : null);
 
@@ -787,6 +898,16 @@ public class WorkHourQueryService {
             m.put("projectTitle", p != null ? p.getTitle() : null);
 
             m.put("projectCreatedAt", p != null ? p.getCreatedAt() : null);
+            BigDecimal settlement =
+                    p != null ? settlementByProject.get(p.getId()) : null;
+            m.put("projectSettlementWorkHours", settlement);
+            m.put("projectLastCompletedWorkHours", settlement);
+            BigDecimal assignStd = t.getStdWorkHourSnapshot();
+            if (assignStd == null && p != null) {
+                assignStd = p.getStdWorkHour();
+            }
+            m.put("stdWorkHourAssign", assignStd);
+            m.put("negotiationBaselineHours", taskService.resolveNegotiationBaselineHours(t));
 
         } else {
 
@@ -795,6 +916,12 @@ public class WorkHourQueryService {
             m.put("projectTitle", null);
 
             m.put("projectCreatedAt", null);
+
+            m.put("projectSettlementWorkHours", null);
+
+            m.put("projectLastCompletedWorkHours", null);
+            m.put("stdWorkHourAssign", null);
+            m.put("negotiationBaselineHours", null);
 
         }
 

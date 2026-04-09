@@ -32,6 +32,12 @@ public class DatabaseColumnMigration implements CommandLineRunner {
             }
             addColumnIfMissing("users", "updated_at",
                     "ALTER TABLE users ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+            addColumnIfMissing("users", "work_hour_simple_export_columns",
+                    "ALTER TABLE users ADD COLUMN work_hour_simple_export_columns TEXT DEFAULT NULL COMMENT '个人简版工时导出列JSON，空=用全站默认'");
+            addColumnIfMissing("users", "work_hour_export_summary",
+                    "ALTER TABLE users ADD COLUMN work_hour_export_summary TINYINT(1) NOT NULL DEFAULT 1 COMMENT '员工：工时导出是否附带Excel汇总'");
+            addColumnIfMissing("users", "task_list_active_only",
+                    "ALTER TABLE users ADD COLUMN task_list_active_only TINYINT(1) NOT NULL DEFAULT 0 COMMENT '任务列表仅看在办偏好'");
             ensureProjectCategoriesTable();
             ensureProjectFilesTable();
             ensureLevelTiersTable();
@@ -42,6 +48,8 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                     "ALTER TABLE projects ADD COLUMN no_files_confirmed TINYINT(1) NOT NULL DEFAULT 0 COMMENT '管理员确认无附件'");
             addColumnIfMissing("projects", "updated_at",
                     "ALTER TABLE projects ADD COLUMN updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP");
+            addColumnIfMissing("projects", "last_completed_work_hours",
+                    "ALTER TABLE projects ADD COLUMN last_completed_work_hours DECIMAL(10,2) DEFAULT NULL COMMENT '项目下最近一次完工入账工时'");
             addColumnIfMissing("tasks", "reject_apply_count",
                     "ALTER TABLE tasks ADD COLUMN reject_apply_count INT NOT NULL DEFAULT 0 COMMENT '员工申请驳回次数'");
             addColumnIfMissing("tasks", "rework_round",
@@ -58,6 +66,8 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                     "ALTER TABLE tasks ADD COLUMN pending_log_hours DECIMAL(10,2) DEFAULT NULL COMMENT '打回时可指定：下次审核通过时按此工时计入'");
             addColumnIfMissing("tasks", "assigned_at",
                     "ALTER TABLE tasks ADD COLUMN assigned_at DATETIME DEFAULT NULL COMMENT '任务下发/改派给当前负责人的时间'");
+            addColumnIfMissing("tasks", "negotiation_reopen_book_pending",
+                    "ALTER TABLE tasks ADD COLUMN negotiation_reopen_book_pending TINYINT(1) NOT NULL DEFAULT 0 COMMENT '协商重开：下次审核通过时更新原完工工时记录'");
             backfillTaskAssignedAt();
             addColumnIfMissing("announcements", "is_pinned",
                     "ALTER TABLE announcements ADD COLUMN is_pinned TINYINT(1) NOT NULL DEFAULT 0");
@@ -65,10 +75,24 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                     "ALTER TABLE announcements ADD COLUMN sort_level INT NOT NULL DEFAULT 0");
             addColumnIfMissing("announcements", "require_confirm",
                     "ALTER TABLE announcements ADD COLUMN require_confirm TINYINT(1) NOT NULL DEFAULT 1");
+            addColumnIfMissing("announcements", "attachments_json",
+                    "ALTER TABLE announcements ADD COLUMN attachments_json TEXT DEFAULT NULL COMMENT '公告附件JSON'");
             addColumnIfMissing("work_hour_adjustments", "initiator",
                     "ALTER TABLE work_hour_adjustments ADD COLUMN initiator VARCHAR(16) NOT NULL DEFAULT 'ADMIN' COMMENT 'ADMIN, EMPLOYEE'");
             addColumnIfMissing("work_hour_adjustments", "admin_approver_id",
                     "ALTER TABLE work_hour_adjustments ADD COLUMN admin_approver_id BIGINT DEFAULT NULL");
+            addColumnIfMissing("work_hour_adjustments", "reason_html",
+                    "ALTER TABLE work_hour_adjustments ADD COLUMN reason_html MEDIUMTEXT DEFAULT NULL COMMENT '申请说明富文本'");
+            addColumnIfMissing("work_hour_adjustments", "attachments_json",
+                    "ALTER TABLE work_hour_adjustments ADD COLUMN attachments_json TEXT DEFAULT NULL COMMENT '附件JSON'");
+            addColumnIfMissing("work_hour_adjustments", "respond_reject_reason",
+                    "ALTER TABLE work_hour_adjustments ADD COLUMN respond_reject_reason VARCHAR(512) DEFAULT NULL COMMENT '员工拒绝调整说明摘要'");
+            addColumnIfMissing("work_hour_adjustments", "respond_reject_reason_html",
+                    "ALTER TABLE work_hour_adjustments ADD COLUMN respond_reject_reason_html MEDIUMTEXT DEFAULT NULL COMMENT '员工拒绝原因富文本'");
+            addColumnIfMissing("work_hour_adjustments", "admin_decline_reason",
+                    "ALTER TABLE work_hour_adjustments ADD COLUMN admin_decline_reason VARCHAR(512) DEFAULT NULL COMMENT '管理员驳回员工申请说明摘要'");
+            addColumnIfMissing("work_hour_adjustments", "admin_decline_reason_html",
+                    "ALTER TABLE work_hour_adjustments ADD COLUMN admin_decline_reason_html MEDIUMTEXT DEFAULT NULL COMMENT '管理员驳回原因富文本'");
             addColumnIfMissing("user_announcement_reads", "view_count",
                     "ALTER TABLE user_announcement_reads ADD COLUMN view_count INT NOT NULL DEFAULT 0");
             addColumnIfMissing("user_announcement_reads", "last_view_at",
@@ -77,6 +101,7 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                     "ALTER TABLE user_announcement_reads ADD COLUMN confirmed_at DATETIME DEFAULT NULL");
             addColumnIfMissing("comments", "parent_id",
                     "ALTER TABLE comments ADD COLUMN parent_id BIGINT DEFAULT NULL");
+            widenCommentsContentToMediumtext();
             ensurePostViewsTable();
             ensurePostFilesTable();
             ensurePostFavoritesTable();
@@ -325,6 +350,32 @@ public class DatabaseColumnMigration implements CommandLineRunner {
             }
         } catch (Exception e) {
             log.warn("回填 assigned_at 跳过: {}", e.getMessage());
+        }
+    }
+
+    /** 论坛评论富文本可能很长（含大图 HTML）；旧库可能为 VARCHAR/TEXT，统一改为 MEDIUMTEXT。 */
+    private void widenCommentsContentToMediumtext() {
+        try {
+            if (!tableExists("comments")) {
+                return;
+            }
+            String dataType = jdbcTemplate.queryForObject(
+                    """
+                            SELECT DATA_TYPE FROM information_schema.COLUMNS
+                            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'comments' AND COLUMN_NAME = 'content'
+                            """,
+                    String.class);
+            if (dataType == null) {
+                return;
+            }
+            if ("mediumtext".equalsIgnoreCase(dataType) || "longtext".equalsIgnoreCase(dataType)) {
+                return;
+            }
+            jdbcTemplate.execute(
+                    "ALTER TABLE comments MODIFY COLUMN content MEDIUMTEXT NOT NULL COMMENT '评论富文本 HTML'");
+            log.info("已扩展 comments.content 为 MEDIUMTEXT（原类型: {}）", dataType);
+        } catch (Exception e) {
+            log.warn("扩展 comments.content 跳过: {}", e.getMessage());
         }
     }
 }

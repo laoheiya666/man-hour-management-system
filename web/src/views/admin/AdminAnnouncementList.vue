@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { QuillEditor } from '@vueup/vue-quill'
 import '@vueup/vue-quill/dist/vue-quill.snow.css'
 import { ElMessage } from 'element-plus'
 import * as annApi from '@/api/announcements'
-import type { AnnouncementRow } from '@/api/announcements'
+import type { AnnouncementAttachment, AnnouncementRow } from '@/api/announcements'
+import AnnouncementAttachmentsEditor from '@/components/AnnouncementAttachmentsEditor.vue'
 import { stripHtml } from '@/utils/stripHtml'
 import { normalizePage } from '@/utils/pageData'
+import { adminListRowSeq } from '@/utils/adminListSeq'
 
 const loading = ref(false)
 const rows = ref<AnnouncementRow[]>([])
@@ -25,6 +28,7 @@ const editForm = reactive({
   requireConfirm: true,
 })
 const editEditor = ref('')
+const editAttachments = ref<AnnouncementAttachment[]>([])
 const savingEdit = ref(false)
 
 const readersOpen = ref(false)
@@ -33,6 +37,9 @@ const readerLoading = ref(false)
 const readerRows = ref<Record<string, unknown>[]>([])
 const readerTotal = ref(0)
 const readerPage = reactive({ current: 1, size: 10 })
+
+const route = useRoute()
+const router = useRouter()
 
 async function load() {
   loading.value = true
@@ -56,7 +63,7 @@ async function load() {
   }
 }
 
-onMounted(load)
+onMounted(() => void load())
 
 let listKeywordDebounce: ReturnType<typeof setTimeout> | null = null
 watch(listKeyword, () => {
@@ -83,21 +90,56 @@ function searchList() {
   load()
 }
 
-async function openEdit(row: AnnouncementRow) {
+async function openEdit(row: AnnouncementRow, options?: { skipRemoteLoad?: boolean }) {
   editId.value = row.id
   editForm.title = row.title
   editForm.mandatory = row.mandatory !== false
   editForm.pinned = row.pinned === true
   editForm.sortLevel = row.sortLevel ?? 0
   editForm.requireConfirm = row.requireConfirm !== false
-  try {
-    const full = await annApi.getAnnouncement(row.id, { withStats: false })
-    editEditor.value = full.content || ''
-  } catch {
+  if (options?.skipRemoteLoad) {
     editEditor.value = row.content || ''
+    editAttachments.value = row.attachments?.length ? row.attachments.map((a) => ({ ...a })) : []
+  } else {
+    try {
+      const full = await annApi.getAnnouncement(row.id, { withStats: false })
+      editEditor.value = full.content || ''
+      editAttachments.value = full.attachments?.length ? full.attachments.map((a) => ({ ...a })) : []
+    } catch {
+      editEditor.value = row.content || ''
+      editAttachments.value = row.attachments?.length ? row.attachments.map((a) => ({ ...a })) : []
+    }
   }
   editOpen.value = true
 }
+
+/** 通知「前往公告」：?id= 打开编辑弹窗并移除 query，避免刷新重复弹出 */
+async function consumeAnnouncementsRouteQuery() {
+  const raw = route.query.id
+  if (raw == null || raw === '') return
+  const id = Number(Array.isArray(raw) ? raw[0] : raw)
+  if (!Number.isFinite(id) || id <= 0) return
+  let full: AnnouncementRow
+  try {
+    full = (await annApi.getAnnouncement(id, { withStats: false })) as AnnouncementRow
+  } catch {
+    ElMessage.warning('公告不存在或已删除')
+    const q = { ...route.query } as Record<string, string | string[] | undefined>
+    delete q.id
+    await router.replace({ path: route.path, query: q })
+    return
+  }
+  await openEdit(full, { skipRemoteLoad: true })
+  const q = { ...route.query } as Record<string, string | string[] | undefined>
+  delete q.id
+  await router.replace({ path: route.path, query: q })
+}
+
+watch(
+  () => route.query.id,
+  () => void consumeAnnouncementsRouteQuery(),
+  { immediate: true }
+)
 
 async function saveEdit() {
   if (editId.value == null) return
@@ -119,6 +161,7 @@ async function saveEdit() {
       pinned: editForm.pinned,
       sortLevel: editForm.sortLevel,
       requireConfirm: editForm.requireConfirm,
+      attachments: editAttachments.value,
     })
     ElMessage.success('已保存')
     editOpen.value = false
@@ -175,11 +218,20 @@ async function fetchReaders() {
       <el-button type="primary" @click="searchList">查询</el-button>
     </div>
     <el-table v-loading="loading" :data="rows" empty-text="暂无公告">
-      <el-table-column prop="id" label="ID" width="72" />
+      <el-table-column label="序列" width="72" align="center">
+        <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
+      </el-table-column>
+      <el-table-column prop="id" label="公告ID" width="88" />
       <el-table-column prop="title" label="标题" min-width="160" />
       <el-table-column label="摘要（stripHtml）" min-width="240" show-overflow-tooltip>
         <template #default="{ row }">
           {{ stripHtml(row.content) }}
+        </template>
+      </el-table-column>
+      <el-table-column label="附件" width="88">
+        <template #default="{ row }">
+          <el-tag v-if="row.attachments?.length" type="info" size="small">{{ row.attachments.length }} 个</el-tag>
+          <span v-else class="text-slate-400">—</span>
         </template>
       </el-table-column>
       <el-table-column label="必读" width="88">
@@ -241,6 +293,9 @@ async function fetchReaders() {
         <el-form-item label="必读须确认">
           <el-switch v-model="editForm.requireConfirm" />
         </el-form-item>
+        <el-form-item label="附件">
+          <AnnouncementAttachmentsEditor v-model="editAttachments" />
+        </el-form-item>
         <el-form-item label="正文">
           <div class="announcement-quill-host">
             <QuillEditor
@@ -260,6 +315,9 @@ async function fetchReaders() {
 
     <el-dialog v-model="readersOpen" title="浏览与确认记录" width="800px" destroy-on-close @opened="fetchReaders">
       <el-table v-loading="readerLoading" :data="readerRows" size="small">
+        <el-table-column label="序列" width="64" align="center">
+          <template #default="{ $index }">{{ adminListRowSeq(readerPage.current, readerPage.size, $index) }}</template>
+        </el-table-column>
         <el-table-column prop="userId" label="用户ID" width="88" />
         <el-table-column prop="username" label="用户名" width="120" />
         <el-table-column prop="viewCount" label="浏览次数" width="96" />

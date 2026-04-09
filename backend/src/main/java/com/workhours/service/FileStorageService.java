@@ -8,9 +8,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
-import org.springframework.web.context.request.RequestContextHolder;
-import org.springframework.web.context.request.ServletRequestAttributes;
-import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -136,22 +133,13 @@ public class FileStorageService {
         return p;
     }
 
+    /**
+     * 本地模式统一返回相对 URL，避免 {@link ServletUriComponentsBuilder#fromCurrentContextPath()} 在代理场景下生成 127.0.0.1 绝对地址。
+     */
     public String publicUrl(String objectKey) {
         if (!isLocal()) {
             MinioStorageService minio = minioStorageProvider.getIfAvailable();
             return minio != null ? minio.publicUrl(objectKey) : "";
-        }
-        try {
-            ServletRequestAttributes attrs = (ServletRequestAttributes) RequestContextHolder.getRequestAttributes();
-            if (attrs != null) {
-                return ServletUriComponentsBuilder.fromCurrentContextPath()
-                        .path("/api/files/public")
-                        .queryParam("k", objectKey)
-                        .build()
-                        .toUriString();
-            }
-        } catch (Exception e) {
-            log.debug("无当前请求上下文: {}", e.getMessage());
         }
         return "/api/files/public?k=" + java.net.URLEncoder.encode(objectKey, java.nio.charset.StandardCharsets.UTF_8);
     }

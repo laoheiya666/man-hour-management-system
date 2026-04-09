@@ -33,6 +33,8 @@ export interface Project {
   /** 后端根据等级档生成的说明文案 */
   levelLimitLabel?: string
   stdWorkHour?: number | string
+  /** 项目下最近一次审核通过入账的工时（协商后可能与标准工时不同） */
+  lastCompletedWorkHours?: number | string | null
   createdAt?: string
   updatedAt?: string
   attachments?: ProjectAttachment[]

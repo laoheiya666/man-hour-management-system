@@ -68,6 +68,7 @@ public class ProjectService {
         m.put("levelLimit", p.getLevelLimit());
         m.put("levelLimitLabel", levelTierService.describeProjectRequirement(p.getLevelLimit()));
         m.put("stdWorkHour", p.getStdWorkHour());
+        m.put("lastCompletedWorkHours", p.getLastCompletedWorkHours());
         long taskCount = taskMapper.selectCount(
                 new LambdaQueryWrapper<Task>().eq(Task::getProjectId, p.getId()));
         long activeTaskCount = taskMapper.selectCount(
@@ -270,6 +271,13 @@ public class ProjectService {
                     q.orderByDesc(Project::getStdWorkHour);
                 }
             }
+            case "lastCompletedWorkHours" -> {
+                if (asc) {
+                    q.orderByAsc(Project::getLastCompletedWorkHours);
+                } else {
+                    q.orderByDesc(Project::getLastCompletedWorkHours);
+                }
+            }
             case "createdAt" -> {
                 if (asc) {
                     q.orderByAsc(Project::getCreatedAt);
@@ -332,6 +340,14 @@ public class ProjectService {
     @Transactional
     public Project update(Long id, Map<String, Object> body) {
         Project p = get(id);
+        long activeTaskCount =
+                taskMapper.selectCount(
+                        new LambdaQueryWrapper<Task>()
+                                .eq(Task::getProjectId, id)
+                                .notIn(Task::getStatus, TaskStatus.EXPIRED, TaskStatus.CANCELLED));
+        if (activeTaskCount > 0) {
+            throw new BusinessException("项目已分配任务，不可编辑；入账工时请通过「工时协商中心」处理");
+        }
         applyMap(p, body);
         resolveCategoryStd(p, body, false);
         projectMapper.updateById(p);

@@ -1,4 +1,5 @@
 import http from './http'
+import type { WorkbenchPeriod } from '@/constants/workbenchPeriod'
 
 export interface TaskTimelineEvent {
   id: number
@@ -45,8 +46,14 @@ export interface Task {
   reworkRound?: number
   /** 员工端：第 N 个分配给本人的任务（按任务 id 递增累计） */
   employeeTaskSeq?: number
-  /** 项目标准工时（小时） */
+  /** 初次工时：任务分配时从项目锁定的标准工时快照（小时） */
   stdWorkHour?: number | string
+  /** 当前约定工时（协商后）：待入账约定 > 最近工时记录 > 分配快照 */
+  negotiationBaselineHours?: number | string | null
+  /** 该任务第一条工时记录的实际小时（列表不与「初次工时」并列展示） */
+  initialWorkHours?: number | string | null
+  /** 所属项目「最后完成入账/实际结算」工时（项目下已完成任务的最新一条 work_log） */
+  projectSettlementWorkHours?: number | string | null
   /** 详情接口：项目富文本（Quill HTML） */
   projectContent?: string
   projectNoFilesConfirmed?: boolean
@@ -71,6 +78,33 @@ export async function getTask(id: number) {
   return data
 }
 
+/** 员工工作台：GET /api/tasks/me/workbench */
+export interface EmployeeWorkbenchStats {
+  totalTaskCount?: number
+  activeTaskCount?: number
+  incompleteTaskCount?: number
+  completedTaskCount?: number
+  failedTaskCount?: number
+  workbenchPeriod?: string
+  periodLabel?: string
+  periodSettledWorkHours?: number
+  periodCompletedTaskCount?: number
+  monthCompletedTaskCount?: number
+  monthSettledWorkHours?: number
+  /** 累计入账工时（全部 work_logs） */
+  totalWorkHours?: number
+  chartMonthLabels?: string[]
+  chartWorkHours?: number[]
+  chartCompletedTasks?: number[]
+}
+
+export async function getEmployeeWorkbench(period: WorkbenchPeriod = 'DAY') {
+  const { data } = await http.get<EmployeeWorkbenchStats>('/api/tasks/me/workbench', {
+    params: { period },
+  })
+  return data
+}
+
 export async function listTasks(params: {
   page?: number
   size?: number
@@ -78,6 +112,15 @@ export async function listTasks(params: {
   assigneeId?: number
   status?: string
   keyword?: string
+  /** 项目名称模糊筛选 */
+  projectKeyword?: string
+  /** 为 true 时仅返回在办（排除已完成/已过期/已取消），此时忽略 status 单状态筛选 */
+  activeOnly?: boolean
+  /** 为 true 时仅返回可发起/申请工时协商的任务（排除已取消、已过期即可） */
+  negotiationPick?: boolean
+  /** status | title | id | createdAt | stdWorkHour | projectId | projectTitle */
+  sortBy?: string
+  sortOrder?: 'asc' | 'desc'
 }) {
   const { data } = await http.get<{ content?: Task[]; records?: Task[]; total?: number }>(
     '/api/tasks',
@@ -184,7 +227,7 @@ export async function reviewApproveTask(id: number) {
 
 export async function sendBackTask(
   id: number,
-  body: { reason: string; reworkDeadline?: string; nextApproveHours?: number | null }
+  body: { reason: string; reworkDeadline?: string }
 ) {
   const { data } = await http.post<Task>(`/api/tasks/${id}/review/send-back`, body)
   return data

@@ -2,8 +2,9 @@ import axios, { type AxiosInstance, type InternalAxiosRequestConfig } from 'axio
 import router from '@/router'
 import { getToken, setToken } from '@/utils/token'
 import { triggerUnauthorized } from '@/utils/authEvents'
+import { getApiBase } from '@/utils/apiBase'
 
-const baseURL = import.meta.env.VITE_API_BASE
+const baseURL = getApiBase()
 
 export const http: AxiosInstance = axios.create({
   baseURL,
@@ -15,6 +16,16 @@ http.interceptors.request.use((config: InternalAxiosRequestConfig) => {
   const token = getToken()
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
+  }
+  // FormData 必须由浏览器自动写入 multipart boundary；保留默认 application/json 会导致服务端收不到 file 字段
+  if (config.data instanceof FormData) {
+    const h = config.headers
+    if (h && typeof (h as { delete?: (k: string) => void }).delete === 'function') {
+      ;(h as { delete: (k: string) => void }).delete('Content-Type')
+    } else if (h) {
+      delete (h as unknown as Record<string, string>)['Content-Type']
+      delete (h as unknown as Record<string, string>)['content-type']
+    }
   }
   return config
 })

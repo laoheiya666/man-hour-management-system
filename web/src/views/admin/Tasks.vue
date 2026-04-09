@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as tasksApi from '@/api/tasks'
@@ -15,7 +15,12 @@ import {
 } from '@/api/systemSettings'
 import { useDisplaySettingsStore } from '@/stores/displaySettings'
 import { taskStatusLabel, taskStatusTagProps } from '@/utils/taskStatus'
-import { suggestedApproveHoursFromTaskTimes } from '@/utils/taskHours'
+import { adminListRowSeq } from '@/utils/adminListSeq'
+import {
+  assigneeSelectLabel,
+  projectMinLevelScore,
+  usersEligibleForProject,
+} from '@/utils/taskAssigneeOptions'
 
 const router = useRouter()
 const displaySettings = useDisplaySettingsStore()
@@ -43,6 +48,8 @@ const rows = ref<Task[]>([])
 const total = ref(0)
 const page = reactive({ current: 1, size: 20 })
 const statusFilter = ref<string | undefined>(undefined)
+/** 为 true 时仅显示在办（排除已完成/已过期/已取消），与状态筛选互斥 */
+const activeOnly = ref(false)
 const projectFilter = ref<number | undefined>(undefined)
 const assigneeFilter = ref<number | undefined>(undefined)
 const keyword = ref('')
@@ -64,7 +71,6 @@ const sendBackTaskId = ref<number | null>(null)
 const sendBackForm = reactive({
   reason: '',
   reworkDeadline: '',
-  nextApproveHours: undefined as number | undefined,
 })
 const sendBackLoading = ref(false)
 
@@ -107,16 +113,34 @@ async function loadOptions() {
   }
 }
 
+const selectedAssignProject = computed(() => projectOptions.value.find((p) => p.id === assignForm.projectId))
+
+const assigneeOptionsFiltered = computed(() =>
+  usersEligibleForProject(userOptions.value, selectedAssignProject.value),
+)
+
+watch(
+  () => assignForm.projectId,
+  () => {
+    const id = assignForm.assigneeId
+    if (id == null) return
+    if (!assigneeOptionsFiltered.value.some((u) => u.id === id)) {
+      assignForm.assigneeId = undefined
+    }
+  },
+)
+
 async function load() {
   loading.value = true
   try {
     const data = await tasksApi.listTasks({
       page: page.current,
       size: page.size,
-      status: statusFilter.value || undefined,
+      status: activeOnly.value ? undefined : statusFilter.value || undefined,
       projectId: projectFilter.value,
       assigneeId: assigneeFilter.value,
       keyword: keyword.value || undefined,
+      activeOnly: activeOnly.value || undefined,
     })
     const n = normalizePage<Task>(data as never)
     rows.value = n.rows
@@ -130,8 +154,28 @@ async function load() {
   }
 }
 
-onMounted(() => {
+let syncingTaskListPref = false
+
+async function persistTaskListActiveOnly() {
+  if (syncingTaskListPref) return
+  try {
+    await usersApi.updateMyTaskListActiveOnly(activeOnly.value)
+  } catch {
+    ElMessage.warning('保存「仅看在办」偏好失败')
+  }
+}
+
+onMounted(async () => {
   void loadOptions()
+  syncingTaskListPref = true
+  try {
+    const me = await usersApi.getMe()
+    activeOnly.value = me.taskListActiveOnly === true
+  } catch {
+    /* 默认 false */
+  }
+  await nextTick()
+  syncingTaskListPref = false
   load()
 })
 
@@ -227,7 +271,6 @@ function openSendBack(row: Task) {
   sendBackTaskId.value = row.id
   sendBackForm.reason = ''
   sendBackForm.reworkDeadline = ''
-  sendBackForm.nextApproveHours = suggestedApproveHoursFromTaskTimes(row.startTime, row.endTime)
   sendBackOpen.value = true
 }
 
@@ -242,10 +285,6 @@ async function submitSendBack() {
     await tasksApi.sendBackTask(sendBackTaskId.value, {
       reason: sendBackForm.reason,
       reworkDeadline: sendBackForm.reworkDeadline || undefined,
-      nextApproveHours:
-        sendBackForm.nextApproveHours != null && sendBackForm.nextApproveHours > 0
-          ? sendBackForm.nextApproveHours
-          : undefined,
     })
     ElMessage.success('已打回')
     sendBackOpen.value = false
@@ -294,7 +333,7 @@ async function openEdit(row: Task) {
 async function submitEdit() {
   if (editTaskId.value == null) return
   if (!editForm.title.trim()) {
-    ElMessage.warning('请填写标题')
+    ElMessage.warning('请填写任务标题')
     return
   }
   if (!assertSubmitDeadlineInFutureOrToast(editForm.submitDeadline)) return
@@ -314,7 +353,7 @@ async function submitEdit() {
   }
 }
 
-function fmtStdHour(v: Task['stdWorkHour']) {
+function fmtStdHour(v: Task['stdWorkHour'] | Task['negotiationBaselineHours']) {
   if (v === undefined || v === null || (v as unknown) === '') return '—'
   return `${v} h`
 }
@@ -359,15 +398,18 @@ async function onDelete(row: Task) {
 
 <template>
   <div class="wh-card p-6">
-    <div class="flex flex-wrap items-center justify-between gap-4 mb-4">
+    <div class="flex flex-wrap items-center justify-between gap-4 mb-2">
       <h2 class="text-lg font-semibold text-[#0f172a] m-0">任务管理</h2>
       <el-button type="primary" @click="openAssign">分配任务</el-button>
     </div>
+    <p class="text-xs text-slate-500 mb-4 m-0">
+      「仅看在办」与当前登录账号绑定并写入数据库，换浏览器或设备后自动恢复。
+    </p>
     <div class="flex flex-wrap gap-2 items-center mb-6">
-      <el-input v-model="keyword" placeholder="标题关键字" clearable class="!w-72" @keyup.enter="search" />
+      <el-input v-model="keyword" placeholder="任务标题或任务ID" clearable class="!w-72" @keyup.enter="search" />
       <el-select
         v-model="projectFilter"
-        placeholder="项目"
+        placeholder="项目名称"
         clearable
         filterable
         class="!w-48"
@@ -390,15 +432,32 @@ async function onDelete(row: Task) {
         placeholder="状态筛选"
         clearable
         class="!w-44"
+        :disabled="activeOnly"
         @change="onFilterChange"
       >
         <el-option v-for="opt in TASK_STATUS_OPTIONS" :key="opt.value" :label="opt.label" :value="opt.value" />
       </el-select>
+      <div class="flex items-center gap-2 h-8 px-2 rounded-lg border border-slate-200 bg-slate-50/80">
+        <el-switch
+          v-model="activeOnly"
+          size="small"
+          @change="
+            () => {
+              persistTaskListActiveOnly()
+              onFilterChange()
+            }
+          "
+        />
+        <span class="text-xs text-slate-600 whitespace-nowrap">仅看在办</span>
+      </div>
       <el-button type="primary" @click="search">查询</el-button>
     </div>
     <el-table v-loading="loading" :data="rows" stripe empty-text="暂无数据">
-      <el-table-column prop="id" label="ID" width="80" />
-      <el-table-column prop="title" label="标题" min-width="200" />
+      <el-table-column label="序列" width="72" align="center">
+        <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
+      </el-table-column>
+      <el-table-column prop="id" label="任务ID" width="88" />
+      <el-table-column prop="title" label="任务标题" min-width="200" />
       <el-table-column label="状态" width="120">
         <template #default="{ row }">
           <el-tag size="small" v-bind="taskStatusTagProps(row.status, displaySettings.taskStatusUi)">
@@ -406,10 +465,28 @@ async function onDelete(row: Task) {
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="标准工时" width="100">
+      <el-table-column
+        label="初次工时（分配时）"
+        min-width="178"
+        header-cell-class-name="wh-th-nowrap"
+      >
         <template #default="{ row }">{{ fmtStdHour(row.stdWorkHour) }}</template>
       </el-table-column>
-      <el-table-column label="项目" min-width="140" show-overflow-tooltip>
+      <el-table-column
+        label="当前约定工时（协商后）"
+        min-width="178"
+        header-cell-class-name="wh-th-nowrap"
+      >
+        <template #default="{ row }">{{ fmtStdHour(row.negotiationBaselineHours) }}</template>
+      </el-table-column>
+      <el-table-column
+        label="项目实际结算工时"
+        min-width="160"
+        header-cell-class-name="wh-th-nowrap"
+      >
+        <template #default="{ row }">{{ fmtStdHour(row.projectSettlementWorkHours) }}</template>
+      </el-table-column>
+      <el-table-column label="项目名称" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">{{ row.projectName || row.projectId || '—' }}</template>
       </el-table-column>
       <el-table-column label="负责人" min-width="120" show-overflow-tooltip>
@@ -480,17 +557,33 @@ async function onDelete(row: Task) {
 
     <el-dialog v-model="assignOpen" title="分配任务" width="520px" destroy-on-close @open="loadOptions">
       <el-form label-position="top">
-        <el-form-item label="项目 projectId" required>
+        <el-form-item label="项目名称" required>
           <el-select v-model="assignForm.projectId" filterable placeholder="选择项目" class="!w-full">
             <el-option v-for="proj in projectOptions" :key="proj.id" :label="`${proj.name} (#${proj.id})`" :value="proj.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="负责人 assigneeId" required>
-          <el-select v-model="assignForm.assigneeId" filterable placeholder="选择员工" class="!w-full">
-            <el-option v-for="u in userOptions" :key="u.id" :label="`${u.username} (#${u.id})`" :value="u.id" />
+          <el-select
+            v-model="assignForm.assigneeId"
+            filterable
+            placeholder="选择员工（随所选项目等级要求筛选）"
+            class="!w-full"
+          >
+            <el-option
+              v-for="u in assigneeOptionsFiltered"
+              :key="u.id"
+              :label="assigneeSelectLabel(u)"
+              :value="u.id"
+            />
           </el-select>
+          <p v-if="selectedAssignProject" class="text-xs text-slate-500 m-0 mt-1">
+            当前项目最低等级分 {{ projectMinLevelScore(selectedAssignProject) }}；选项中含头衔与等级分。
+          </p>
+          <p v-if="assignForm.projectId && assigneeOptionsFiltered.length === 0" class="text-xs text-amber-600 m-0 mt-1">
+            暂无满足条件的员工，请换项目或调整员工等级分 / 项目等级下限。
+          </p>
         </el-form-item>
-        <el-form-item label="标题 title">
+        <el-form-item label="任务标题">
           <el-input v-model="assignForm.title" placeholder="可选；不填则为项目名称（不加后缀）" />
         </el-form-item>
         <el-form-item label="提交截止 submitDeadline">
@@ -511,7 +604,7 @@ async function onDelete(row: Task) {
 
     <el-dialog v-model="editOpen" title="更新任务" width="560px" destroy-on-close>
       <el-form v-loading="editLoading" label-position="top">
-        <el-form-item label="标题" required>
+        <el-form-item label="任务标题" required>
           <el-input v-model="editForm.title" placeholder="任务标题" />
         </el-form-item>
         <el-form-item label="提交截止时间">
@@ -544,21 +637,6 @@ async function onDelete(row: Task) {
             class="!w-full"
           />
         </el-form-item>
-        <el-form-item label="下次审核通过计入工时（可选，小时）">
-          <el-input-number
-            v-model="sendBackForm.nextApproveHours"
-            :min="0.1"
-            :max="1000"
-            :precision="2"
-            :step="0.5"
-            placeholder="不填则仍按实际上下文推算工时"
-            class="!w-full"
-            controls-position="right"
-          />
-          <p class="text-xs text-slate-500 m-0 mt-1">
-            指定后，员工本轮返工重新提交并审核通过时，将按此数值写入工时（覆盖按起止时间的推算）。
-          </p>
-        </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="sendBackOpen = false">取消</el-button>
@@ -568,3 +646,9 @@ async function onDelete(row: Task) {
 
   </div>
 </template>
+
+<style scoped>
+:deep(.wh-th-nowrap .cell) {
+  white-space: nowrap;
+}
+</style>

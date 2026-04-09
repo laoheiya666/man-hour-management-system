@@ -7,6 +7,7 @@ import * as annApi from '@/api/announcements'
 import type { AnnouncementRow } from '@/api/announcements'
 import { stripHtml } from '@/utils/stripHtml'
 import { normalizePage } from '@/utils/pageData'
+import { adminListRowSeq } from '@/utils/adminListSeq'
 
 const editor = ref('')
 const loading = ref(false)
@@ -251,7 +252,10 @@ async function fetchReaders() {
         </el-select>
       </div>
       <el-table v-loading="loading" :data="rows" empty-text="暂无公告">
-        <el-table-column prop="id" label="ID" width="72" />
+        <el-table-column label="序列" width="72" align="center">
+          <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
+        </el-table-column>
+        <el-table-column prop="id" label="公告ID" width="88" />
         <el-table-column prop="title" label="标题" min-width="160" />
         <el-table-column label="摘要（stripHtml）" min-width="240" show-overflow-tooltip>
           <template #default="{ row }">
@@ -337,6 +341,9 @@ async function fetchReaders() {
 
     <el-dialog v-model="readersOpen" title="浏览与确认记录" width="800px" destroy-on-close @opened="fetchReaders">
       <el-table v-loading="readerLoading" :data="readerRows" size="small">
+        <el-table-column label="序列" width="64" align="center">
+          <template #default="{ $index }">{{ adminListRowSeq(readerPage.current, readerPage.size, $index) }}</template>
+        </el-table-column>
         <el-table-column prop="userId" label="用户ID" width="88" />
         <el-table-column prop="username" label="用户名" width="120" />
         <el-table-column prop="viewCount" label="浏览次数" width="96" />

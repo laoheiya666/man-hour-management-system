@@ -1,6 +1,7 @@
 package com.workhours.mapper;
 
 import com.workhours.dto.AnnouncementUserReadRow;
+import org.apache.ibatis.annotations.Delete;
 import org.apache.ibatis.annotations.Insert;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -23,4 +24,8 @@ public interface UserAnnouncementReadMapper {
     @Select("SELECT read_at AS readAt, view_count AS viewCount, last_view_at AS lastViewAt, confirmed_at AS confirmedAt "
             + "FROM user_announcement_reads WHERE user_id = #{userId} AND announcement_id = #{annId}")
     AnnouncementUserReadRow selectState(@Param("userId") Long userId, @Param("annId") Long annId);
+
+    /** 公告仍为「必读」且内容/设置被更新时，清空全员阅读进度以便再次弹窗拦截 */
+    @Delete("DELETE FROM user_announcement_reads WHERE announcement_id = #{annId}")
+    int deleteByAnnouncementId(@Param("annId") Long annId);
 }

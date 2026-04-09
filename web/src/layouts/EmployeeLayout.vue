@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { resolveFileUrl } from '@/utils/fileUrl'
 import {
   Odometer,
   List,
-  EditPen,
   Clock,
   Bell,
   ChatDotRound,
   User,
+  Operation,
 } from '@element-plus/icons-vue'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notification'
 import { useDisplaySettingsStore } from '@/stores/displaySettings'
+import { unlockNotificationSoundFromUserGesture } from '@/utils/notificationSound'
 
 const route = useRoute()
 const router = useRouter()
@@ -26,11 +28,23 @@ onMounted(() => {
 
 const active = computed(() => route.path)
 
+const headerAvatarSrc = computed(() => {
+  const a = auth.user?.avatar
+  if (!a) return undefined
+  return resolveFileUrl(a)
+})
+
+function onSidebarMenuSelect() {
+  unlockNotificationSoundFromUserGesture()
+}
+
 function go(path: string) {
+  unlockNotificationSoundFromUserGesture()
   router.push(path)
 }
 
 async function onBellClick() {
+  unlockNotificationSoundFromUserGesture()
   await notificationStore.refreshUnreadCount()
   notificationStore.bumpNotificationListRefresh()
   await router.push('/employee/notifications')
@@ -44,8 +58,8 @@ function logout() {
 const menuItems = [
   { path: '/employee/dashboard', title: '工作台', icon: Odometer },
   { path: '/employee/my-tasks', title: '我的任务', icon: List },
-  { path: '/employee/submit', title: '填报工时', icon: EditPen },
   { path: '/employee/work-hour-records', title: '工时记录', icon: Clock },
+  { path: '/employee/work-hour-negotiation', title: '工时协商中心', icon: Operation },
   { path: '/employee/announcements', title: '公告', icon: Bell },
   { path: '/employee/forum', title: '论坛', icon: ChatDotRound },
   { path: '/employee/notifications', title: '通知', icon: Bell },
@@ -55,7 +69,7 @@ const menuItems = [
 
 <template>
   <el-container class="emp-root min-h-screen">
-    <el-aside width="220px" class="emp-aside flex flex-col">
+    <el-aside width="220px" class="emp-aside emp-aside-fixed flex flex-col">
       <div class="brand px-4 py-5 flex items-center gap-2 border-b border-white/10">
         <div class="h-9 w-9 rounded-lg bg-[#10b981] flex items-center justify-center text-white font-bold text-sm">
           WH
@@ -65,7 +79,7 @@ const menuItems = [
           <div class="text-xs text-slate-400">Work Hours</div>
         </div>
       </div>
-      <el-scrollbar class="flex-1">
+      <el-scrollbar class="emp-aside-scroll flex-1 min-h-0">
         <el-menu
           :default-active="active"
           class="emp-menu border-0"
@@ -73,6 +87,7 @@ const menuItems = [
           text-color="#94a3b8"
           active-text-color="#f8fafc"
           router
+          @select="onSidebarMenuSelect"
         >
           <el-menu-item v-for="item in menuItems" :key="item.path" :index="item.path">
             <el-icon class="mr-1"><component :is="item.icon" /></el-icon>
@@ -82,8 +97,8 @@ const menuItems = [
       </el-scrollbar>
     </el-aside>
 
-    <el-container class="flex-col">
-      <el-header class="emp-header flex items-center justify-between px-6">
+    <el-container class="emp-right-col flex-col min-h-screen">
+      <el-header class="emp-header emp-header-fixed flex items-center justify-between px-6">
         <div class="text-[#0f172a] font-semibold text-lg">
           {{ (route.meta.title as string) || '员工工作台' }}
         </div>
@@ -95,7 +110,14 @@ const menuItems = [
           </el-badge>
           <el-dropdown trigger="click">
             <span class="el-dropdown-link flex items-center gap-2 cursor-pointer text-[#1e293b]">
-              <el-avatar :size="32" class="!bg-[#10b981]">{{ auth.user?.displayName?.[0] || auth.user?.username?.[0] || 'U' }}</el-avatar>
+              <el-avatar
+                :key="`${auth.user?.id ?? ''}-${auth.user?.avatar || ''}`"
+                :size="32"
+                :src="headerAvatarSrc"
+                class="!bg-[#10b981]"
+              >{{
+                auth.user?.displayName?.[0] || auth.user?.username?.[0] || 'U'
+              }}</el-avatar>
               <span class="text-sm font-medium">{{ auth.user?.displayName || auth.user?.username }}</span>
             </span>
             <template #dropdown>
@@ -107,7 +129,7 @@ const menuItems = [
           </el-dropdown>
         </div>
       </el-header>
-      <el-main class="emp-main">
+      <el-main class="emp-main-scroll">
         <router-view v-slot="{ Component }">
           <transition name="fade" mode="out-in">
             <component :is="Component" />
@@ -126,6 +148,26 @@ const menuItems = [
   background: linear-gradient(180deg, #0f172a 0%, #1e293b 100%);
   box-shadow: 4px 0 24px rgb(15 23 42 / 0.12);
 }
+.emp-aside-fixed {
+  position: fixed;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 100;
+  height: 100vh;
+  overflow: hidden;
+}
+.emp-right-col {
+  margin-left: 220px;
+}
+.emp-header-fixed {
+  position: fixed;
+  top: 0;
+  left: 220px;
+  right: 0;
+  z-index: 90;
+  width: auto !important;
+}
 .emp-menu {
   padding: 12px 8px;
 }
@@ -143,9 +185,12 @@ const menuItems = [
   box-shadow: var(--wh-card-shadow);
   border-bottom: 1px solid rgb(226 232 240 / 0.9);
 }
-.emp-main {
+.emp-main-scroll {
+  margin-top: 64px;
   padding: 24px;
-  min-height: calc(100vh - 64px);
+  height: calc(100vh - 64px);
+  overflow-y: auto;
+  box-sizing: border-box;
 }
 .fade-enter-active,
 .fade-leave-active {

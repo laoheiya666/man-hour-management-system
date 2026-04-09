@@ -16,4 +16,6 @@ public final class TaskTimelineEventType {
     public static final String EMPLOYEE_RESUME = "EMPLOYEE_RESUME";
     /** 管理员拒绝员工「不接受打回/安排」的申请后，任务继续按打回要求执行 */
     public static final String ADMIN_DENY_EMPLOYEE_REJECT = "ADMIN_DENY_EMPLOYEE_REJECT";
+    /** 工时协商双方达成一致后写入任务时间线 */
+    public static final String WORKHOUR_NEGOTIATION_SETTLED = "WORKHOUR_NEGOTIATION_SETTLED";
 }
