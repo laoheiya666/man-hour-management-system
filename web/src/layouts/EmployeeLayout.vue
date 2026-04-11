@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted } from 'vue'
+import { computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { resolveFileUrl } from '@/utils/fileUrl'
+import PreviewAvatar from '@/components/common/PreviewAvatar.vue'
 import {
   Odometer,
   List,
@@ -22,17 +22,22 @@ const auth = useAuthStore()
 const notificationStore = useNotificationStore()
 const displaySettingsStore = useDisplaySettingsStore()
 
+let notifyPoll: ReturnType<typeof setInterval> | null = null
+
 onMounted(() => {
   void displaySettingsStore.ensureLoaded()
+  void notificationStore.refreshUnreadCount()
+  notifyPoll = setInterval(() => {
+    void notificationStore.refreshUnreadCount()
+    notificationStore.bumpNotificationListRefresh()
+  }, 5000)
+})
+
+onBeforeUnmount(() => {
+  if (notifyPoll != null) clearInterval(notifyPoll)
 })
 
 const active = computed(() => route.path)
-
-const headerAvatarSrc = computed(() => {
-  const a = auth.user?.avatar
-  if (!a) return undefined
-  return resolveFileUrl(a)
-})
 
 function onSidebarMenuSelect() {
   unlockNotificationSoundFromUserGesture()
@@ -110,14 +115,12 @@ const menuItems = [
           </el-badge>
           <el-dropdown trigger="click">
             <span class="el-dropdown-link flex items-center gap-2 cursor-pointer text-[#1e293b]">
-              <el-avatar
+              <PreviewAvatar
                 :key="`${auth.user?.id ?? ''}-${auth.user?.avatar || ''}`"
                 :size="32"
-                :src="headerAvatarSrc"
-                class="!bg-[#10b981]"
-              >{{
-                auth.user?.displayName?.[0] || auth.user?.username?.[0] || 'U'
-              }}</el-avatar>
+                :src="auth.user?.avatar"
+                :fallback-text="auth.user?.displayName || auth.user?.username || 'U'"
+              />
               <span class="text-sm font-medium">{{ auth.user?.displayName || auth.user?.username }}</span>
             </span>
             <template #dropdown>

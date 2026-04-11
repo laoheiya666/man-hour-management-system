@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { RouterLink } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import * as workHoursApi from '@/api/workHours'
 import type { WorkHourEntry } from '@/api/workHours'
 import { normalizePage } from '@/utils/pageData'
 import { useUiPreferencesStore } from '@/stores/uiPreferences'
+import { dateRangeShortcuts, localYmd } from '@/utils/listDateQuery'
 
 const uiPrefs = useUiPreferencesStore()
 
@@ -30,6 +32,8 @@ const keyword = ref('')
 const taskTitle = ref('')
 const projectTitle = ref('')
 const dateRange = ref<string[]>([])
+/** 按工时记录落库时间（创建日），仅本地日历今日 */
+const onlyTodayRecord = ref(false)
 const hoursMin = ref<number | undefined>(undefined)
 const hoursMax = ref<number | undefined>(undefined)
 const reworkRound = ref<number | undefined>(undefined)
@@ -48,8 +52,34 @@ const sumLineText = computed(() => {
   return `入账工时合计 ${formatAggHours(filteredSumHours.value)} h · 返工次数合计 ${filteredSumRework.value}`
 })
 
+watch(dateRange, (dr) => {
+  if (!onlyTodayRecord.value) return
+  const t = localYmd()
+  if (!dr || dr.length !== 2 || dr[0] !== t || dr[1] !== t) {
+    onlyTodayRecord.value = false
+  }
+})
+
+function onOnlyTodayRecordChange(on: boolean) {
+  if (on) {
+    const t = localYmd()
+    dateRange.value = [t, t]
+  } else {
+    dateRange.value = []
+  }
+  /* 由下方 watch 触发防抖查询 */
+}
+
 function buildListParams() {
-  const [from, to] = dateRange.value && dateRange.value.length === 2 ? dateRange.value : [undefined, undefined]
+  let from: string | undefined
+  let to: string | undefined
+  if (onlyTodayRecord.value) {
+    const t = localYmd()
+    from = t
+    to = t
+  } else if (dateRange.value && dateRange.value.length === 2) {
+    ;[from, to] = dateRange.value
+  }
   return {
     page: page.current,
     size: page.size,
@@ -93,9 +123,10 @@ onMounted(() => {
   uiPrefs.loadFromStorage()
   void load()
 })
+useListAutoRefresh(() => void load(), 25000)
 
 watch(
-  [keyword, taskTitle, projectTitle, remarkOnly, hoursMin, hoursMax, reworkRound, dateRange],
+  [keyword, taskTitle, projectTitle, remarkOnly, hoursMin, hoursMax, reworkRound, dateRange, onlyTodayRecord],
   () => {
     scheduleFilterReload()
   },
@@ -189,15 +220,26 @@ async function exportMy(mode: 'full' | 'simple') {
         controls-position="right"
         class="!min-w-[158px] !w-[158px]"
       />
-      <el-date-picker
-        v-model="dateRange"
-        type="daterange"
-        range-separator="至"
-        start-placeholder="记录起"
-        end-placeholder="记录止"
-        value-format="YYYY-MM-DD"
-        class="!w-[260px]"
-      />
+      <div class="wh-daterange-clip">
+        <el-date-picker
+          v-model="dateRange"
+          type="daterange"
+          unlink-panels
+          range-separator="至"
+          start-placeholder="记录起"
+          end-placeholder="记录止"
+          value-format="YYYY-MM-DD"
+          :shortcuts="dateRangeShortcuts"
+          class="!w-full"
+        />
+      </div>
+      <div
+        class="flex items-center gap-2 h-8 px-2 rounded-lg border border-slate-200 bg-slate-50/80 shrink-0"
+        title="按本条工时记录落库时间（创建日），仅本地日历今日"
+      >
+        <el-switch v-model="onlyTodayRecord" size="small" @change="onOnlyTodayRecordChange" />
+        <span class="text-xs text-slate-600 whitespace-nowrap">仅看今日记录</span>
+      </div>
       <el-button type="primary" @click="searchWh">立即查询</el-button>
     </div>
     <div v-if="uiPrefs.workHourExportSimpleButtonEnabled || uiPrefs.workHourExportFullButtonEnabled" class="flex flex-wrap gap-2 mb-4 items-center">

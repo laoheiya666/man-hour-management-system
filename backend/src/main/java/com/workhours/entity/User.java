@@ -14,6 +14,9 @@ public class User {
     @TableId(type = IdType.AUTO)
     private Long id;
     private String username;
+    /** 界面展示名（可选）；为空时回落为 {@link #username} */
+    @TableField("display_name")
+    private String displayName;
     private String password;
     private String avatar;
     private String role;
@@ -27,6 +30,25 @@ public class User {
     /** 任务列表页「仅看在办」筛选；员工「我的任务」与管理员「任务管理」共用 */
     @TableField("task_list_active_only")
     private Boolean taskListActiveOnly;
+    /** 封禁截止时间；null 表示未封禁；到期后自动恢复 */
+    @TableField("banned_until")
+    private LocalDateTime bannedUntil;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
+
+    /** 当前是否处于封禁期内 */
+    public boolean isCurrentlyBanned() {
+        if (bannedUntil == null) {
+            return false;
+        }
+        return bannedUntil.isAfter(LocalDateTime.now());
+    }
+
+    /** 供接口 JSON：有显示名用显示名，否则用登录名 */
+    public String effectiveDisplayName() {
+        if (displayName != null && !displayName.isBlank()) {
+            return displayName.trim();
+        }
+        return username != null ? username : "";
+    }
 }

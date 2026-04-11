@@ -6,6 +6,7 @@ import * as usersApi from '@/api/users'
 import { useUiPreferencesStore } from '@/stores/uiPreferences'
 import { EMPLOYEE_WORK_HOUR_EXPORT_FIELD_OPTIONS } from '@/api/systemSettings'
 import ProfileAvatarSection from '@/components/profile/ProfileAvatarSection.vue'
+import ProfileDisplayNameSection from '@/components/profile/ProfileDisplayNameSection.vue'
 import ProfilePasswordSection from '@/components/profile/ProfilePasswordSection.vue'
 
 const auth = useAuthStore()
@@ -102,9 +103,11 @@ onMounted(async () => {
           <ProfileAvatarSection />
         </div>
 
+        <ProfileDisplayNameSection />
+
         <el-descriptions :column="1" border class="!bg-white rounded-lg overflow-hidden mb-6">
           <el-descriptions-item label="用户名">{{ auth.user?.username }}</el-descriptions-item>
-          <el-descriptions-item label="显示名">{{ auth.user?.displayName || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="当前展示名">{{ auth.user?.displayName || '—' }}</el-descriptions-item>
           <el-descriptions-item label="角色">
             <el-tag type="success" effect="light">{{ auth.user?.role }}</el-tag>
           </el-descriptions-item>

@@ -55,7 +55,7 @@ public class TaskService {
         Project p = projectMapper.selectById(t.getProjectId());
         User u = userMapper.selectById(t.getUserId());
         m.put("projectName", p != null ? p.getTitle() : null);
-        m.put("assigneeName", u != null ? u.getUsername() : null);
+        m.put("assigneeName", u != null ? u.effectiveDisplayName() : null);
         if (t.getStdWorkHourSnapshot() != null) {
             m.put("stdWorkHour", t.getStdWorkHourSnapshot());
         } else {
@@ -152,12 +152,20 @@ public class TaskService {
     }
 
     /**
-     * 与工时协商「当前入账约定」一致：pending_log_hours &gt; 最近一条<strong>正数</strong>工时记录 &gt; 标准工时快照/项目标准 &gt; 0.1。
-     * （忽略 actual_hours 为 0 的脏数据，避免「未协商却显示 0」掩盖分配快照。）
+     * 与审核入账口径一致：pending_log_hours &gt; 标准工时快照 &gt; 项目标准工时 &gt;
+     * 最近一条<strong>正数</strong>工时记录（起止时间折算等历史入账）&gt; 0.1。
      */
     public BigDecimal resolveNegotiationBaselineHours(Task task) {
         if (task.getPendingLogHours() != null) {
             return task.getPendingLogHours();
+        }
+        if (task.getStdWorkHourSnapshot() != null
+                && task.getStdWorkHourSnapshot().compareTo(BigDecimal.ZERO) > 0) {
+            return task.getStdWorkHourSnapshot();
+        }
+        Project p = projectMapper.selectById(task.getProjectId());
+        if (p != null && p.getStdWorkHour() != null && p.getStdWorkHour().compareTo(BigDecimal.ZERO) > 0) {
+            return p.getStdWorkHour();
         }
         List<WorkLog> wls =
                 workLogMapper.selectList(
@@ -170,29 +178,20 @@ public class TaskService {
                 return wl.getActualHours();
             }
         }
-        if (task.getStdWorkHourSnapshot() != null
-                && task.getStdWorkHourSnapshot().compareTo(BigDecimal.ZERO) > 0) {
-            return task.getStdWorkHourSnapshot();
-        }
-        Project p = projectMapper.selectById(task.getProjectId());
-        if (p != null && p.getStdWorkHour() != null && p.getStdWorkHour().compareTo(BigDecimal.ZERO) > 0) {
-            return p.getStdWorkHour();
-        }
         return new BigDecimal("0.1");
     }
 
     /**
-     * 审核通过写入 work_log 的小时数：已确认协商的 pending_log_hours 优先；
-     * 否则按时长折算；若时长为 0（未录入起止或起止相同）或折算结果 ≤0，则按<strong>无协商时的原本工时</strong>：
-     * 分配快照 &gt; 项目标准 &gt; 0.1。
+     * 审核通过写入 work_log 的小时数：
+     * <ul>
+     *   <li>已确认协商 / 打回指定的 {@code pending_log_hours} 优先；</li>
+     *   <li>否则以<strong>合同口径</strong>入账：分配时标准工时快照 &gt; 当前项目标准工时（不与起止时间派生的时长取较小值，避免填写的起止时间与标准略有偏差就少计）；</li>
+     *   <li>仅当项目与快照均无有效标准工时时，再按起止时间折算；仍无效则 0.1。</li>
+     * </ul>
      */
     public BigDecimal resolveHoursToBookOnApproval(Task t) {
         if (t.getPendingLogHours() != null) {
             return t.getPendingLogHours();
-        }
-        BigDecimal byDuration = computeHours(t);
-        if (byDuration != null && byDuration.compareTo(BigDecimal.ZERO) > 0) {
-            return byDuration;
         }
         if (t.getStdWorkHourSnapshot() != null
                 && t.getStdWorkHourSnapshot().compareTo(BigDecimal.ZERO) > 0) {
@@ -201,6 +200,10 @@ public class TaskService {
         Project p = projectMapper.selectById(t.getProjectId());
         if (p != null && p.getStdWorkHour() != null && p.getStdWorkHour().compareTo(BigDecimal.ZERO) > 0) {
             return p.getStdWorkHour();
+        }
+        BigDecimal byDuration = computeHours(t);
+        if (byDuration != null && byDuration.compareTo(BigDecimal.ZERO) > 0) {
+            return byDuration;
         }
         return new BigDecimal("0.1");
     }
@@ -365,7 +368,9 @@ public class TaskService {
             Boolean activeOnly,
             Boolean negotiationPick,
             String sortBy,
-            String sortOrder
+            String sortOrder,
+            String createdFrom,
+            String createdTo
     ) {
         LambdaQueryWrapper<Task> q = new LambdaQueryWrapper<>();
         if (projectId != null) {
@@ -414,8 +419,25 @@ public class TaskService {
                 q.in(Task::getProjectId, pids);
             }
         }
+        applyCreatedAtRange(q, createdFrom, createdTo);
         applyTaskListSort(q, sortBy, sortOrder);
         return taskMapper.selectPage(new Page<>(page, size), q);
+    }
+
+    /** createdFrom / createdTo：yyyy-MM-dd，按创建日期自然日闭区间；格式非法则忽略该条件 */
+    private void applyCreatedAtRange(LambdaQueryWrapper<Task> q, String createdFrom, String createdTo) {
+        try {
+            if (createdFrom != null && !createdFrom.isBlank()) {
+                LocalDate d = LocalDate.parse(createdFrom.trim());
+                q.ge(Task::getCreatedAt, d.atStartOfDay());
+            }
+            if (createdTo != null && !createdTo.isBlank()) {
+                LocalDate d = LocalDate.parse(createdTo.trim());
+                q.lt(Task::getCreatedAt, d.plusDays(1).atStartOfDay());
+            }
+        } catch (Exception ignored) {
+            // 非法日期不参与筛选
+        }
     }
 
     /**
@@ -856,6 +878,9 @@ public class TaskService {
             } else {
                 t.setSubmitDeadline(LocalDateTime.now().plusMinutes(m));
             }
+            if (TaskStatus.SENT_BACK.equals(t.getStatus())) {
+                t.setReworkDeadline(t.getSubmitDeadline());
+            }
             t.setPendingDelayMinutes(null);
             t.setDeadlineRemindSent(false);
             taskMapper.updateById(t);
@@ -1143,7 +1168,10 @@ public class TaskService {
         }
         t.setStatus(TaskStatus.SENT_BACK);
         t.setRejectReason(reason);
-        t.setReworkDeadline(reworkDeadline != null ? reworkDeadline : LocalDateTime.now().plusDays(7));
+        LocalDateTime rd = reworkDeadline != null ? reworkDeadline : LocalDateTime.now().plusDays(7);
+        t.setReworkDeadline(rd);
+        /* 与返工截止对齐：此后「提交截止」即员工须在此时间前重新提交，避免仍按旧截止被自动判过期 */
+        t.setSubmitDeadline(rd);
         t.setStartTime(null);
         t.setEndTime(null);
         int rr = (t.getReworkRound() == null ? 0 : t.getReworkRound()) + 1;
@@ -1193,6 +1221,28 @@ public class TaskService {
         return BigDecimal.valueOf(minutes).divide(BigDecimal.valueOf(60), 2, RoundingMode.HALF_UP);
     }
 
+    /**
+     * 进行中：以提交截止为准；已打回未继续前：取提交截止与返工截止中较晚者（兼容历史数据与延期审批仅延长 submit 的情况）。
+     */
+    private static LocalDateTime deadlineForActiveCountdown(Task t) {
+        LocalDateTime s = t.getSubmitDeadline();
+        LocalDateTime r = t.getReworkDeadline();
+        if (TaskStatus.SENT_BACK.equals(t.getStatus()) && r != null) {
+            if (s == null) {
+                return r;
+            }
+            return s.isAfter(r) ? s : r;
+        }
+        return s;
+    }
+
+    /**
+     * 自动过期判定用：已打回时须晚于「提交/返工」中较晚的截止时间才过期（避免仅旧 submit 已过期即误判）。
+     */
+    private static LocalDateTime deadlineForExpiry(Task t) {
+        return deadlineForActiveCountdown(t);
+    }
+
     /** 与员工端相同的截止倒计时规则；管理员查看任务详情时也可调用 */
     public Map<String, Object> remainInfo(Long taskId, Long uid) {
         Task t = get(taskId);
@@ -1203,7 +1253,8 @@ public class TaskService {
             m.put("warn15Min", false);
             return m;
         }
-        if (t.getSubmitDeadline() == null) {
+        LocalDateTime dl = deadlineForActiveCountdown(t);
+        if (dl == null) {
             m.put("secondsToDeadline", null);
             m.put("warn15Min", false);
             return m;
@@ -1217,7 +1268,7 @@ public class TaskService {
             m.put("warn15Min", false);
             return m;
         }
-        long sec = ChronoUnit.SECONDS.between(LocalDateTime.now(), t.getSubmitDeadline());
+        long sec = ChronoUnit.SECONDS.between(LocalDateTime.now(), dl);
         m.put("secondsToDeadline", Math.max(0, sec));
         m.put("warn15Min", sec > 0 && sec <= 900);
         return m;
@@ -1246,6 +1297,10 @@ public class TaskService {
                         .lt(Task::getSubmitDeadline, now)
                         .isNull(Task::getPendingDelayMinutes));
         for (Task t : list) {
+            LocalDateTime eff = deadlineForExpiry(t);
+            if (eff == null || !eff.isBefore(now)) {
+                continue;
+            }
             t.setStatus(TaskStatus.EXPIRED);
             taskMapper.updateById(t);
             notificationService.notifyUser(

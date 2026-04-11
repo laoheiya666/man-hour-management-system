@@ -3,14 +3,23 @@ import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from
 import { useRoute, useRouter } from 'vue-router'
 import { QuillEditor } from '@vueup/vue-quill'
 import '@vueup/vue-quill/dist/vue-quill.snow.css'
-import { Document, Download, View, Star, StarFilled, Delete, Plus } from '@element-plus/icons-vue'
+import { Document, Download, View, Star, StarFilled, Delete, Plus, VideoPlay } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { uploadFile } from '@/api/files'
 import * as forumApi from '@/api/forum'
 import type { ForumPost, ForumComment, ForumPostAttachment } from '@/api/forum'
-import { resolveFileUrl, isImageName, isPdfName, isVideoName, buildFileServeUrl } from '@/utils/fileUrl'
+import {
+  resolveFileUrl,
+  isImageName,
+  isPdfName,
+  isVideoName,
+  buildFileServeUrl,
+  attachmentResolvedUrl,
+} from '@/utils/fileUrl'
 import { useAuthStore } from '@/stores/auth'
 import LikeThumbIcon from '@/components/icons/LikeThumbIcon.vue'
+import PreviewAvatar from '@/components/common/PreviewAvatar.vue'
+import { isElMessageBoxCancel } from '@/utils/elMessageBox'
 
 const route = useRoute()
 const router = useRouter()
@@ -44,9 +53,21 @@ const postEditOpen = ref(false)
 const postForm = reactive({ title: '' })
 const postHtml = ref('')
 const postSaving = ref(false)
-const postAttachments = ref<
-  { hash: string; fileType: 'FILE' | 'VIDEO'; originalName: string; size: number }[]
->([])
+/** 编辑弹窗附件：须带 url/objectKey 供预览；上传中可仅有 localPreviewUrl */
+type PostDraftAttachment = {
+  hash: string
+  fileType: 'FILE' | 'VIDEO'
+  originalName: string
+  size: number
+  url?: string
+  objectKey?: string
+  uploading?: boolean
+  localPreviewUrl?: string
+}
+
+const postAttachments = ref<PostDraftAttachment[]>([])
+const postEditVideoPreviewOpen = ref(false)
+const postEditVideoPreviewUrl = ref('')
 const postFileInput = ref<HTMLInputElement | null>(null)
 
 function isImageAtt(att: ForumPostAttachment) {
@@ -72,18 +93,6 @@ function inferFileType(file: File): 'FILE' | 'VIDEO' {
   const n = file.name.toLowerCase()
   if (/\.(mp4|webm|ogg|mov|mkv|avi|m4v)$/.test(n)) return 'VIDEO'
   return 'FILE'
-}
-
-const composerAvatarSrc = computed(() => {
-  const a = auth.user?.avatar
-  if (!a) return undefined
-  return resolveFileUrl(a)
-})
-
-/** 评论列表头像：统一经 resolveFileUrl（修正 loopback 绝对地址、补全相对路径） */
-function commentAvatarSrc(url: string | null | undefined): string | undefined {
-  const s = resolveFileUrl(url || '')
-  return s || undefined
 }
 
 const commentPlaceholdersPool = ref<string[]>([])
@@ -214,10 +223,13 @@ function visibleReplies(thread: CommentThread): ForumComment[] {
   return all.slice(start, start + REPLY_PAGE_SIZE)
 }
 
-/** 删评：仅删除自己发表的评论；管理端论坛下管理员可删任意评论 */
+/** 删评：本人评论、帖主可删本帖下任意评；管理端论坛管理员可删任意评（不可改评，仅后端支持改） */
 function canDeleteComment(c: ForumComment) {
   if (adminMode.value && isAdmin.value) return true
-  return auth.user?.id != null && c.userId === auth.user.id
+  if (auth.user?.id == null) return false
+  if (c.userId === auth.user.id) return true
+  const p = activePost.value
+  return !!(p && p.userId === auth.user.id)
 }
 
 function goBack() {
@@ -380,6 +392,8 @@ function openEditPost() {
       fileType: (f.fileType === 'VIDEO' ? 'VIDEO' : 'FILE') as 'FILE' | 'VIDEO',
       originalName: f.originalName || '',
       size: f.fileSize || 0,
+      url: f.url,
+      objectKey: f.objectKey,
     }))
   postEditOpen.value = true
 }
@@ -388,28 +402,58 @@ function triggerPostFilePick() {
   postFileInput.value?.click()
 }
 
+function draftPreviewUrl(a: PostDraftAttachment): string {
+  if (a.localPreviewUrl) return a.localPreviewUrl
+  return attachmentResolvedUrl({ url: a.url, objectKey: a.objectKey })
+}
+
+function openPostEditVideo(url: string) {
+  postEditVideoPreviewUrl.value = url
+  postEditVideoPreviewOpen.value = true
+}
+
 function onPostFilePick(e: Event) {
   const input = e.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
+  const localPreviewUrl = URL.createObjectURL(file)
+  const row: PostDraftAttachment = {
+    hash: '',
+    fileType: inferFileType(file),
+    originalName: file.name,
+    size: file.size,
+    uploading: true,
+    localPreviewUrl,
+  }
+  postAttachments.value.push(row)
+  const idx = postAttachments.value.length - 1
   void (async () => {
     try {
       const up = await uploadFile(file)
       if (!up.hash) throw new Error('上传未返回 hash')
-      postAttachments.value.push({
-        hash: up.hash,
-        fileType: inferFileType(file),
-        originalName: file.name,
-        size: file.size,
-      })
+      const cur = postAttachments.value[idx]
+      if (cur) {
+        cur.hash = up.hash
+        cur.url = up.url
+        cur.objectKey = up.objectKey
+        cur.uploading = false
+        if (cur.localPreviewUrl) {
+          URL.revokeObjectURL(cur.localPreviewUrl)
+          cur.localPreviewUrl = undefined
+        }
+      }
     } catch (err) {
+      postAttachments.value.splice(idx, 1)
+      URL.revokeObjectURL(localPreviewUrl)
       ElMessage.error(err instanceof Error ? err.message : '上传失败')
     }
   })()
 }
 
 function removePostAttach(i: number) {
+  const a = postAttachments.value[i]
+  if (a?.localPreviewUrl) URL.revokeObjectURL(a.localPreviewUrl)
   postAttachments.value.splice(i, 1)
 }
 
@@ -420,7 +464,9 @@ async function savePost() {
     const updated = await forumApi.updatePost(activePost.value.id, {
       title: postForm.title,
       content: postHtml.value,
-      attachments: postAttachments.value,
+      attachments: postAttachments.value
+        .filter((a) => a.hash && !a.uploading)
+        .map(({ hash, fileType, originalName, size }) => ({ hash, fileType, originalName, size })),
     })
     activePost.value = updated
     postEditOpen.value = false
@@ -439,8 +485,9 @@ async function deleteCurrentPost() {
     await forumApi.deletePost(activePost.value.id)
     ElMessage.success('已删除')
     goBack()
-  } catch {
-    /* cancel */
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
   }
 }
 
@@ -451,10 +498,9 @@ async function removeComment(c: ForumComment) {
     await forumApi.deleteComment(activePost.value.id, c.id)
     await reloadComments()
     ElMessage.success('已删除')
-  } catch (e) {
-    if (e !== 'cancel') {
-      ElMessage.error(e instanceof Error ? e.message : '删除失败')
-    }
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
   }
 }
 
@@ -533,7 +579,12 @@ function onRichAreaImageClick(ev: MouseEvent) {
               <div class="flex items-center justify-between">
                 <span class="text-sm text-slate-600 truncate">{{ att.originalName || '图片' }}</span>
                 <div class="flex gap-1">
-                  <el-button link type="primary" size="small" @click="openImagePreview(activePost.postAttachments!, att)">
+                  <el-button
+                    link
+                    type="primary"
+                    size="small"
+                    @click.stop="openImagePreview(activePost.postAttachments!, att)"
+                  >
                     <el-icon><View /></el-icon>预览
                   </el-button>
                   <el-button link type="primary" size="small" :href="attDownloadHref(att)" target="_blank">
@@ -543,10 +594,10 @@ function onRichAreaImageClick(ev: MouseEvent) {
               </div>
               <el-image
                 :src="attUrl(att)"
-                :preview-src-list="[attUrl(att)]"
                 fit="contain"
+                preview-disabled
                 class="w-full h-40 rounded border cursor-pointer"
-                @click="openImagePreview(activePost.postAttachments!, att)"
+                @click.stop="openImagePreview(activePost.postAttachments!, att)"
               />
             </div>
             <div v-else-if="isPdfAtt(att)" class="space-y-2">
@@ -600,13 +651,12 @@ function onRichAreaImageClick(ev: MouseEvent) {
           class="forum-comment-thread py-5 border-b border-slate-100 first:pt-1"
         >
           <div class="flex gap-3 items-start">
-            <el-avatar
+            <PreviewAvatar
               :size="40"
-              :src="commentAvatarSrc(thread.root.authorAvatar)"
-              class="shrink-0 !bg-slate-200"
-            >
-              {{ (thread.root.authorName || '用').slice(0, 1) }}
-            </el-avatar>
+              :src="thread.root.authorAvatar"
+              :fallback-text="thread.root.authorName || '用'"
+              class="shrink-0"
+            />
             <div class="flex-1 min-w-0 space-y-2">
               <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                 <span class="font-semibold text-[#0f172a] text-sm">
@@ -641,9 +691,12 @@ function onRichAreaImageClick(ev: MouseEvent) {
               <template v-if="thread.replies.length">
                 <div class="mt-2 space-y-3 pl-3 ml-1 border-l-2 border-slate-200">
                   <div v-for="r in visibleReplies(thread)" :key="r.id" class="flex gap-2 items-start">
-                    <el-avatar :size="28" :src="commentAvatarSrc(r.authorAvatar)" class="shrink-0 !bg-slate-100">
-                      {{ (r.authorName || '用').slice(0, 1) }}
-                    </el-avatar>
+                    <PreviewAvatar
+                      :size="28"
+                      :src="r.authorAvatar"
+                      :fallback-text="r.authorName || '用'"
+                      class="shrink-0"
+                    />
                     <div class="flex-1 min-w-0 space-y-1.5">
                       <div class="flex flex-wrap items-baseline gap-x-2 gap-y-1">
                         <span class="font-medium text-slate-800 text-sm">
@@ -720,15 +773,13 @@ function onRichAreaImageClick(ev: MouseEvent) {
         @click="onRichAreaImageClick"
       >
         <div class="flex gap-3 items-start">
-          <el-avatar
+          <PreviewAvatar
             :key="`av-${auth.user?.id}-${auth.user?.avatar || ''}`"
             :size="40"
-            :src="composerAvatarSrc"
+            :src="auth.user?.avatar"
+            :fallback-text="auth.user?.displayName || auth.user?.username || '我'"
             class="shrink-0"
-            :class="adminMode ? '!bg-[#3b82f6]' : '!bg-[#10b981]'"
-          >
-            {{ (auth.user?.displayName || auth.user?.username || '我').slice(0, 1) }}
-          </el-avatar>
+          />
           <div class="flex-1 min-w-0">
             <div
               v-if="replyTarget"
@@ -787,18 +838,59 @@ function onRichAreaImageClick(ev: MouseEvent) {
           <div v-if="postAttachments.length" class="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-3">
             <div
               v-for="(a, i) in postAttachments"
-              :key="a.hash + '-' + i"
+              :key="(a.hash || 'u') + '-' + i"
               class="rounded-lg border border-slate-200 bg-white p-3"
             >
-              <div class="flex items-center justify-between">
+              <div class="flex items-center justify-between gap-2 mb-2">
                 <div class="flex items-center gap-2 min-w-0">
                   <el-icon class="shrink-0 text-slate-500"><Document /></el-icon>
                   <span class="text-sm text-slate-600 truncate">{{ a.originalName }}</span>
-                  <el-tag size="small">{{ a.fileType }}</el-tag>
+                  <el-tag v-if="a.uploading" size="small" type="warning">上传中</el-tag>
+                  <el-tag v-else size="small">{{ a.fileType }}</el-tag>
                 </div>
-                <el-button link type="danger" size="small" @click="removePostAttach(i)">
+                <el-button link type="danger" size="small" :disabled="a.uploading" @click="removePostAttach(i)">
                   <el-icon><Delete /></el-icon>移除
                 </el-button>
+              </div>
+              <div v-if="isImageName(a.originalName)" class="space-y-2">
+                <div class="negotiation-media-shell max-h-52">
+                  <el-image
+                    :src="draftPreviewUrl(a)"
+                    fit="contain"
+                    class="w-full max-h-52 rounded border"
+                    :preview-src-list="[draftPreviewUrl(a)]"
+                    preview-teleported
+                    hide-on-click-modal
+                  />
+                </div>
+              </div>
+              <div v-else-if="isVideoName(a.originalName)" class="space-y-2">
+                <div class="negotiation-media-shell negotiation-video-shell max-h-52">
+                  <video
+                    :src="draftPreviewUrl(a)"
+                    controls
+                    playsinline
+                    class="w-full max-h-52 object-contain"
+                    preload="metadata"
+                  />
+                </div>
+                <el-button
+                  size="small"
+                  plain
+                  type="primary"
+                  :icon="VideoPlay"
+                  :disabled="a.uploading"
+                  @click="openPostEditVideo(draftPreviewUrl(a))"
+                >
+                  大屏播放
+                </el-button>
+              </div>
+              <div v-else-if="isPdfName(a.originalName)" class="space-y-2">
+                <iframe
+                  v-if="draftPreviewUrl(a)"
+                  class="w-full h-44 rounded border border-slate-200 bg-slate-50"
+                  :src="draftPreviewUrl(a)"
+                />
               </div>
             </div>
           </div>
@@ -806,7 +898,14 @@ function onRichAreaImageClick(ev: MouseEvent) {
       </el-form>
       <template #footer>
         <el-button @click="postEditOpen = false">取消</el-button>
-        <el-button type="primary" :loading="postSaving" @click="savePost">保存</el-button>
+        <el-button
+          type="primary"
+          :loading="postSaving"
+          :disabled="postAttachments.some((x) => x.uploading)"
+          @click="savePost"
+        >
+          保存
+        </el-button>
       </template>
     </el-dialog>
 
@@ -820,10 +919,42 @@ function onRichAreaImageClick(ev: MouseEvent) {
     <el-dialog v-model="pdfPreviewVisible" :title="pdfPreviewName" width="900px" destroy-on-close @closed="pdfPreviewUrl = ''">
       <iframe v-if="pdfPreviewUrl" class="w-full h-[75vh] rounded-lg border" :src="pdfPreviewUrl" />
     </el-dialog>
+
+    <el-dialog
+      v-model="postEditVideoPreviewOpen"
+      title="视频预览"
+      width="min(920px, 96vw)"
+      destroy-on-close
+      align-center
+      append-to-body
+      @closed="postEditVideoPreviewUrl = ''"
+    >
+      <video
+        v-if="postEditVideoPreviewUrl"
+        :src="postEditVideoPreviewUrl"
+        controls
+        playsinline
+        class="w-full max-h-[85vh] rounded-lg bg-black"
+        autoplay
+      />
+    </el-dialog>
   </div>
 </template>
 
 <style scoped>
+.negotiation-media-shell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 6rem;
+  max-height: 14rem;
+  overflow: hidden;
+  background: #f1f5f9;
+  border-radius: 8px;
+}
+.negotiation-video-shell {
+  background: #0f172a;
+}
 /* 帖子正文 / 评论 / 输入框：内嵌图统一为小缩略矩形，点击仍可全屏预览（覆盖 Quill 内联宽高） */
 .forum-rte-image-host :deep(.ql-editor img),
 .forum-comment-html :deep(.ql-editor img),

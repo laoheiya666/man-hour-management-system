@@ -3,7 +3,7 @@
     <view class="card header">
       <view class="avatar">{{ initials }}</view>
       <view class="info">
-        <text class="name">{{ me.username || '—' }}</text>
+        <text class="name">{{ me.displayName || me.username || '—' }}</text>
         <text class="sub">角色：{{ roleLabel(me.role) }}</text>
         <text class="sub">等级分：{{ me.levelScore ?? '—' }} · {{ me.levelLabel || '—' }}</text>
       </view>
@@ -30,13 +30,14 @@ import { useUserStore } from '@/stores/user'
 const store = useUserStore()
 const me = ref({
   username: '',
+  displayName: '',
   role: '',
   levelScore: null,
   levelLabel: ''
 })
 
 const initials = computed(() => {
-  const n = me.value.username || store.displayName || '员'
+  const n = me.value.displayName || me.value.username || store.displayName || '员'
   return String(n).slice(0, 1)
 })
 
@@ -53,7 +54,7 @@ function goLogin() {
 async function load() {
   store.restoreFromStorage()
   if (!store.token) {
-    me.value = { username: '', role: '', levelScore: null, levelLabel: '' }
+    me.value = { username: '', displayName: '', role: '', levelScore: null, levelLabel: '' }
     return
   }
   try {
@@ -67,7 +68,7 @@ async function load() {
 
 function logout() {
   store.logout()
-  me.value = { username: '', role: '', levelScore: null, levelLabel: '' }
+  me.value = { username: '', displayName: '', role: '', levelScore: null, levelLabel: '' }
   uni.reLaunch({ url: '/pages/login/login' })
 }
 

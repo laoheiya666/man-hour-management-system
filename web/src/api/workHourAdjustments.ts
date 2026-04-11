@@ -49,6 +49,8 @@ export interface WorkHourAdjustmentRow {
   /** 管理员驳回员工申请时 */
   adminDeclineReason?: string | null
   adminDeclineReasonHtml?: string | null
+  /** 当前登录用户是否为发起方且可撤回（对方未处理前） */
+  canWithdraw?: boolean
 }
 
 export function parseAdjustmentAttachments(json?: string | null): AdjustmentAttachment[] {
@@ -147,5 +149,10 @@ export async function adminReviewEmployeeAdjustment(
     declineReason: declineReason || undefined,
     declineReasonHtml: declineReasonHtml || undefined,
   })
+  return data
+}
+
+export async function withdrawAdjustment(id: number) {
+  const { data } = await http.post<WorkHourAdjustmentRow>(`/api/work-hour-adjustments/${id}/withdraw`, {})
   return data
 }

@@ -27,7 +27,7 @@ public class AuthController {
 
     @PostMapping("/register")
     public R<Map<String, Object>> register(@RequestBody RegisterBody body) {
-        return R.ok(authService.register(body.getUsername(), body.getPassword()));
+        return R.ok(authService.register(body.getUsername(), body.getPassword(), body.getDisplayName()));
     }
 
     /** 注册前校验：全平台用户名唯一 */
@@ -47,5 +47,7 @@ public class AuthController {
     public static class RegisterBody {
         private String username;
         private String password;
+        /** 可选，对应前端「显示名称」 */
+        private String displayName;
     }
 }

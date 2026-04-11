@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { RouterLink } from 'vue-router'
 import * as levelTierApi from '@/api/levelTiers'
 import type { LevelTier } from '@/api/levelTiers'
 import { useUiPreferencesStore } from '@/stores/uiPreferences'
+import { isElMessageBoxCancel } from '@/utils/elMessageBox'
 
 const uiPrefs = useUiPreferencesStore()
 const loading = ref(false)
@@ -96,8 +98,9 @@ async function remove(row: LevelTier) {
     await levelTierApi.deleteLevelTier(row.id)
     ElMessage.success('已删除')
     await load()
-  } catch {
-    /* cancel */
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
   }
 }
 
@@ -105,6 +108,7 @@ onMounted(() => {
   uiPrefs.loadFromStorage()
   void load()
 })
+useListAutoRefresh(load, 30000)
 </script>
 
 <template>

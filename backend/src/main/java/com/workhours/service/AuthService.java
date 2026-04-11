@@ -19,6 +19,7 @@ import java.util.Map;
 public class AuthService {
 
     private final UserMapper userMapper;
+    private final UserService userService;
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
 
@@ -26,6 +27,9 @@ public class AuthService {
         User u = userMapper.selectOne(new LambdaQueryWrapper<User>().eq(User::getUsername, username));
         if (u == null || !passwordEncoder.matches(password, u.getPassword())) {
             throw new BusinessException("用户名或密码错误");
+        }
+        if (u.isCurrentlyBanned()) {
+            throw new BusinessException(UserService.banMessageForUser(u));
         }
         return buildTokenResponse(u);
     }
@@ -35,7 +39,9 @@ public class AuthService {
         if (name == null) {
             return false;
         }
-        Long c = userMapper.selectCount(new LambdaQueryWrapper<User>().eq(User::getUsername, name));
+        Long c = userMapper.selectCount(
+                new LambdaQueryWrapper<User>()
+                        .and(w -> w.eq(User::getUsername, name).or().eq(User::getDisplayName, name)));
         return c == null || c == 0;
     }
 
@@ -54,16 +60,21 @@ public class AuthService {
     }
 
     @Transactional
-    public Map<String, Object> register(String username, String password) {
+    public Map<String, Object> register(String username, String password, String displayNameRaw) {
         String name = normalizeUsername(username);
         if (name == null) {
             throw new BusinessException("用户名长度应为 2～64 个字符");
         }
         if (!isUsernameAvailable(name)) {
-            throw new BusinessException("用户名已存在");
+            throw new BusinessException("用户名已存在或与已有显示名冲突");
+        }
+        String nd = UserService.normalizeDisplayName(displayNameRaw);
+        if (nd != null && !name.equalsIgnoreCase(nd)) {
+            userService.assertGlobalNameUnique(null, nd);
         }
         User u = new User();
         u.setUsername(name);
+        u.setDisplayName(nd);
         if (password == null || password.isBlank()) {
             throw new BusinessException("密码不能为空");
         }
@@ -80,7 +91,7 @@ public class AuthService {
         userMap.put("id", u.getId());
         userMap.put("username", u.getUsername());
         userMap.put("role", u.getRole());
-        userMap.put("displayName", u.getUsername());
+        userMap.put("displayName", u.effectiveDisplayName());
         Map<String, Object> res = new HashMap<>();
         res.put("token", token);
         res.put("user", userMap);

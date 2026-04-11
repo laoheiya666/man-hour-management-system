@@ -13,8 +13,8 @@
       <text v-if="task.stdWorkHour != null && task.stdWorkHour !== ''" class="value sm">{{ task.stdWorkHour }} 小时</text>
       <text v-if="task.submitDeadline" class="label">提交截止</text>
       <text v-if="task.submitDeadline" class="desc">{{ fmtTime(task.submitDeadline) }}</text>
-      <text v-if="task.reworkDeadline" class="label">返工截止</text>
-      <text v-if="task.reworkDeadline" class="desc">{{ fmtTime(task.reworkDeadline) }}</text>
+      <text v-if="showSeparateReworkDeadline" class="label">返工截止</text>
+      <text v-if="showSeparateReworkDeadline" class="desc">{{ fmtTime(task.reworkDeadline) }}</text>
       <text class="label">返工轮次</text>
       <text class="desc">{{ task.reworkRound ?? 0 }}</text>
       <text class="label">延期已用</text>
@@ -92,7 +92,7 @@
 </template>
 
 <script setup>
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import { onLoad } from '@dcloudio/uni-app'
 import { get, post } from '@/utils/request'
 import { useUserStore } from '@/stores/user'
@@ -105,6 +105,15 @@ const showReject = ref(false)
 const deliveryPlain = ref('')
 const rejectReason = ref('')
 const store = useUserStore()
+
+const showSeparateReworkDeadline = computed(() => {
+  const t = task.value
+  if (!t?.reworkDeadline) return false
+  if (!t.submitDeadline) return true
+  const a = String(t.reworkDeadline).replace(/\.\d+$/, '').replace('T', ' ').trim()
+  const b = String(t.submitDeadline).replace(/\.\d+$/, '').replace('T', ' ').trim()
+  return a !== b
+})
 
 const STATUS_LABEL = {
   PENDING_ACCEPT: '待接受',

@@ -16,6 +16,8 @@
   --wh-brand-success: #10b981;
   --wh-brand-bg: #f8fafc;
   --wh-card-shadow: 0 1px 3px 0 rgb(15 23 42 / 0.08), 0 1px 2px -1px rgb(15 23 42 / 0.08);
+  /* 列表筛选里 daterange 的固定宽度（适配「开始/结束」占位，避免撑满一行） */
+  --wh-daterange-filter-width: 276px;
 }
 
 html,
@@ -43,6 +45,27 @@ body {
   background: #fff;
   box-shadow: var(--wh-card-shadow);
   border: 1px solid rgb(226 232 240 / 0.9);
+  /* 裁剪子元素与渐变，避免在圆角处露出外层背景或产生亚像素缝隙 */
+  overflow: hidden;
+}
+
+/**
+ * 日期范围筛选：限制宽度 + 裁剪内部底色，避免 flex 行内「过长」或底边露底
+ * 用法：<div class="wh-daterange-clip"><el-date-picker type="daterange" class="!w-full" /></div>
+ */
+.wh-daterange-clip {
+  flex-shrink: 0;
+  width: var(--wh-daterange-filter-width);
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--el-border-radius-base);
+}
+
+.wh-daterange-clip .el-date-editor.el-date-editor--daterange {
+  width: 100% !important;
+  max-width: 100% !important;
+  --el-date-editor-daterange-width: 100% !important;
+  box-sizing: border-box;
 }
 
 /* Quill global layout guard:

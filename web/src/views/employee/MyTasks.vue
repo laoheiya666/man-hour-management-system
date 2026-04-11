@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { RouterLink } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import * as tasksApi from '@/api/tasks'
@@ -9,6 +10,7 @@ import { normalizePage } from '@/utils/pageData'
 import { useAuthStore } from '@/stores/auth'
 import { useDisplaySettingsStore } from '@/stores/displaySettings'
 import { TASK_STATUS_LABEL, taskStatusLabel, taskStatusTagProps } from '@/utils/taskStatus'
+import { dateRangeShortcuts, localYmd } from '@/utils/listDateQuery'
 
 const auth = useAuthStore()
 const displaySettings = useDisplaySettingsStore()
@@ -25,6 +27,10 @@ const filters = reactive({
   activeOnly: false,
 })
 
+/** 任务创建日 YYYY-MM-DD 范围；与「仅看今日创建」可切换 */
+const createdRange = ref<string[] | null>(null)
+const onlyTodayCreated = ref(false)
+
 const sortState = reactive<{ prop: string; order: 'asc' | 'desc' }>({
   prop: 'status',
   order: 'asc',
@@ -37,6 +43,11 @@ let debounceTimer: ReturnType<typeof setTimeout> | null = null
 function fmtStdHour(v: Task['stdWorkHour'] | Task['negotiationBaselineHours']) {
   if (v === undefined || v === null || v === '') return '—'
   return `${v} 小时`
+}
+
+function fmtDateTime(s?: string | null) {
+  if (!s) return '—'
+  return String(s).replace('T', ' ').replace(/\.\d+$/, '').trim()
 }
 
 function mapTablePropToSortBy(prop: string): string | undefined {
@@ -52,10 +63,39 @@ function mapTablePropToSortBy(prop: string): string | undefined {
   return m[prop] ?? undefined
 }
 
+watch(createdRange, (cr) => {
+  if (!onlyTodayCreated.value) return
+  const t = localYmd()
+  if (!cr || cr.length < 2 || cr[0] !== t || cr[1] !== t) {
+    onlyTodayCreated.value = false
+  }
+})
+
+function onOnlyTodayCreatedChange(on: boolean) {
+  if (on) {
+    const t = localYmd()
+    createdRange.value = [t, t]
+  } else {
+    createdRange.value = null
+  }
+  /* 与 filters 相同，由 watch 触发防抖查询 */
+}
+
 async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     const apiSort = mapTablePropToSortBy(sortState.prop)
+    const tday = localYmd()
+    let cf: string | undefined
+    let ct: string | undefined
+    if (onlyTodayCreated.value) {
+      cf = tday
+      ct = tday
+    } else {
+      const cr = createdRange.value
+      cf = cr?.[0]
+      ct = cr?.[1]
+    }
     const data = await tasksApi.listTasks({
       page: page.current,
       size: page.size,
@@ -64,6 +104,8 @@ async function load(silent = false) {
       status: filters.activeOnly ? undefined : filters.status || undefined,
       projectKeyword: filters.projectKeyword.trim() || undefined,
       activeOnly: filters.activeOnly || undefined,
+      createdFrom: cf,
+      createdTo: ct,
       sortBy: apiSort,
       sortOrder: apiSort ? sortState.order : undefined,
     })
@@ -104,7 +146,7 @@ function searchNow() {
 }
 
 watch(
-  () => [filters.keyword, filters.status, filters.projectKeyword, filters.activeOnly],
+  () => [filters.keyword, filters.status, filters.projectKeyword, filters.activeOnly, createdRange.value, onlyTodayCreated.value],
   () => scheduleAutoSearch(),
 )
 
@@ -161,6 +203,7 @@ onMounted(async () => {
   syncingTaskListPref = false
   void load()
 })
+useListAutoRefresh(() => void load(true), 25000)
 
 onUnmounted(() => {
   window.removeEventListener('wh-my-tasks-refresh', onRealtimeMyTasksRefresh)
@@ -171,7 +214,7 @@ onUnmounted(() => {
   <div class="wh-card p-6">
     <h2 class="text-lg font-semibold text-[#0f172a] mb-2">我的任务</h2>
     <p class="text-xs text-slate-500 mb-4">
-      支持按标题关键字、状态、项目名称筛选；修改条件将短暂延迟后自动查询，也可点击「查询」立即刷新。表头可点击排序；默认按任务状态顺序排列（与系统状态排序配置一致）。「仅看在办」会记入账号，换浏览器或设备后仍自动恢复。任务有变更时会通过实时通道在后台刷新当前列表（保留您的筛选与分页）。
+      支持按标题关键字、状态、项目名称、任务创建日期筛选；修改条件将短暂延迟后自动查询，也可点击「查询」立即刷新。表头可点击排序；默认按任务状态顺序排列（与系统状态排序配置一致）。「仅看在办」会记入账号，换浏览器或设备后仍自动恢复。任务有变更时会通过实时通道在后台刷新当前列表（保留您的筛选与分页）。
     </p>
     <div class="flex flex-wrap gap-2 mb-4 items-end">
       <el-input
@@ -203,9 +246,35 @@ onUnmounted(() => {
       />
       <el-button type="primary" @click="searchNow">查询</el-button>
     </div>
+    <div class="flex flex-wrap gap-2 mb-4 items-center">
+      <span class="text-xs text-slate-500 shrink-0">创建时间范围</span>
+      <div class="wh-daterange-clip">
+        <el-date-picker
+          v-model="createdRange"
+          type="daterange"
+          unlink-panels
+          range-separator="至"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
+          value-format="YYYY-MM-DD"
+          :shortcuts="dateRangeShortcuts"
+          clearable
+          class="!w-full"
+          @change="searchNow"
+        />
+      </div>
+      <div
+        class="flex items-center gap-2 h-8 px-2 rounded-lg border border-slate-200 bg-slate-50/80"
+        title="按任务创建日期，仅保留本地日历今日"
+      >
+        <el-switch v-model="onlyTodayCreated" size="small" @change="onOnlyTodayCreatedChange" />
+        <span class="text-xs text-slate-600 whitespace-nowrap">仅看今日创建</span>
+      </div>
+    </div>
+    <div class="overflow-x-auto rounded-lg border border-slate-200/80">
     <el-table
       v-loading="loading"
-      class="my-tasks-table"
+      class="my-tasks-table min-w-[1480px]"
       :data="rows"
       stripe
       empty-text="暂无任务"
@@ -215,21 +284,15 @@ onUnmounted(() => {
       <el-table-column label="序号" width="72">
         <template #default="{ $index }">{{ rowIndex($index) }}</template>
       </el-table-column>
+      <el-table-column prop="id" label="任务ID" width="100" sortable="custom" />
       <el-table-column
-        prop="id"
-        label="任务ID"
-        width="100"
+        prop="title"
+        label="任务标题"
+        min-width="220"
         sortable="custom"
-        header-cell-class-name="my-tasks-th-nowrap"
+        show-overflow-tooltip
       />
-      <el-table-column prop="title" label="任务标题" min-width="200" sortable="custom" />
-      <el-table-column
-        prop="status"
-        label="状态"
-        width="130"
-        sortable="custom"
-        header-cell-class-name="my-tasks-th-nowrap"
-      >
+      <el-table-column prop="status" label="状态" width="130" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" v-bind="taskStatusTagProps(row.status, displaySettings.taskStatusUi)">
             {{ taskStatusLabel(row.status) }}
@@ -239,24 +302,17 @@ onUnmounted(() => {
       <el-table-column prop="projectName" label="项目名称" min-width="140" sortable="custom" show-overflow-tooltip>
         <template #default="{ row }">{{ row.projectName || '—' }}</template>
       </el-table-column>
-      <el-table-column
-        prop="stdWorkHour"
-        label="初次工时（分配时）"
-        width="178"
-        sortable="custom"
-        header-cell-class-name="my-tasks-th-nowrap"
-      >
+      <el-table-column prop="stdWorkHour" label="初次工时（分配时）" min-width="200" sortable="custom">
         <template #default="{ row }">{{ fmtStdHour(row.stdWorkHour) }}</template>
       </el-table-column>
-      <el-table-column label="当前约定工时（协商后）" min-width="170" header-cell-class-name="my-tasks-th-nowrap">
+      <el-table-column label="当前约定工时（协商后）" min-width="252">
         <template #default="{ row }">{{ fmtStdHour(row.negotiationBaselineHours) }}</template>
       </el-table-column>
-      <el-table-column
-        label="项目实际结算工时"
-        min-width="168"
-        header-cell-class-name="my-tasks-th-nowrap"
-      >
+      <el-table-column label="项目实际结算工时" min-width="248">
         <template #default="{ row }">{{ fmtStdHour(row.projectSettlementWorkHours) }}</template>
+      </el-table-column>
+      <el-table-column prop="createdAt" label="创建时间" width="172" sortable="custom">
+        <template #default="{ row }">{{ fmtDateTime(row.createdAt) }}</template>
       </el-table-column>
       <el-table-column label="操作" width="120" fixed="right">
         <template #default="{ row }">
@@ -269,6 +325,7 @@ onUnmounted(() => {
         </template>
       </el-table-column>
     </el-table>
+    </div>
     <div class="flex justify-end mt-4">
       <el-pagination
         background
@@ -285,7 +342,8 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
-.my-tasks-table :deep(.my-tasks-th-nowrap .cell) {
+/* 表头单行显示；列 min-width 已加大，配合底部横向滚动完整展示 */
+.my-tasks-table :deep(.el-table__header-wrapper th > .cell) {
   white-space: nowrap;
 }
 </style>

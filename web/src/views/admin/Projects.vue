@@ -15,6 +15,7 @@ import type { User } from '@/api/users'
 import * as tasksApi from '@/api/tasks'
 import { uploadFile } from '@/api/files'
 import { normalizePage } from '@/utils/pageData'
+import { isElMessageBoxCancel } from '@/utils/elMessageBox'
 import {
   SYSTEM_SETTING_KEYS,
   getSystemSettings,
@@ -27,7 +28,9 @@ import {
   projectMinLevelScore,
   usersEligibleForProject,
 } from '@/utils/taskAssigneeOptions'
-import { triggerFileDownload } from '@/utils/fileUrl'
+import { resolveFileUrl, triggerFileDownload } from '@/utils/fileUrl'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
+import { dateRangeShortcuts, localYmd } from '@/utils/listDateQuery'
 
 const router = useRouter()
 const displaySettings = useDisplaySettingsStore()
@@ -50,6 +53,8 @@ const filters = reactive({
 
 const categoryOptions = ref<ProjectCategory[]>([])
 const levelTierOptions = ref<LevelTier[]>([])
+/** 按项目创建日期，仅本地日历今日（与创建时间范围可切换） */
+const onlyTodayCreated = ref(false)
 
 /** 下拉项：若当前项目最低分不在任何档位，补一条便于保留原值 */
 const levelTierSelectOptions = computed((): LevelTier[] => {
@@ -180,8 +185,19 @@ function isVideoFileName(name: string) {
   return /\.(mp4|webm|ogg|mov|mpe?g)$/i.test(name)
 }
 
+function videoMimeHint(name: string) {
+  const n = name.toLowerCase()
+  if (n.endsWith('.webm')) return 'video/webm'
+  if (n.endsWith('.ogg')) return 'video/ogg'
+  if (n.endsWith('.mov')) return 'video/quicktime'
+  if (n.endsWith('.mpeg') || n.endsWith('.mpg')) return 'video/mpeg'
+  return 'video/mp4'
+}
+
 function openAttachmentImagePreview(url: string) {
-  const imgs = form.attachments.filter((a) => isImageFileName(a.originalName)).map((a) => a.url)
+  const imgs = form.attachments
+    .filter((a) => isImageFileName(a.originalName))
+    .map((a) => resolveFileUrl(a.url))
   if (!imgs.length) return
   imagePreviewUrls.value = imgs
   imagePreviewInitialIndex.value = Math.max(0, imgs.indexOf(url))
@@ -266,10 +282,40 @@ function onCategoryChange() {
   }
 }
 
+function onOnlyTodayCreatedChange(on: boolean) {
+  if (on) {
+    const t = localYmd()
+    filters.dateRange = [t, t]
+  } else {
+    filters.dateRange = []
+  }
+  /* 由下方对 dateRange 的 watch 统一 page=1 并 load */
+}
+
+watch(
+  () => filters.dateRange,
+  (dr) => {
+    if (!onlyTodayCreated.value) return
+    const t = localYmd()
+    if (!dr || dr.length !== 2 || dr[0] !== t || dr[1] !== t) {
+      onlyTodayCreated.value = false
+    }
+  },
+  { deep: true },
+)
+
 async function load() {
   loading.value = true
   try {
-    const [from, to] = filters.dateRange && filters.dateRange.length === 2 ? filters.dateRange : [undefined, undefined]
+    let from: string | undefined
+    let to: string | undefined
+    if (onlyTodayCreated.value) {
+      const t = localYmd()
+      from = t
+      to = t
+    } else if (filters.dateRange.length === 2) {
+      ;[from, to] = filters.dateRange
+    }
     const lv = filters.levelTierBandMin
     const data = await projectsApi.listProjects({
       page: page.current,
@@ -327,6 +373,7 @@ watch(
 onMounted(() => {
   void Promise.all([loadCategoryOptions(), loadLevelTierOptions()]).then(() => load())
 })
+useListAutoRefresh(() => load(), 25000)
 
 function onSortChange(payload: { prop?: string; order?: string | null }) {
   const prop = payload.prop
@@ -468,8 +515,9 @@ async function remove(row: Project) {
     await projectsApi.deleteProject(row.id)
     ElMessage.success('已删除')
     await load()
-  } catch {
-    /* cancel */
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
   }
 }
 
@@ -599,17 +647,26 @@ async function submitAssignFromProject() {
       </el-select>
       <div
         class="project-filter-daterange shrink-0"
-        style="--el-date-editor-daterange-width: 252px"
+        style="--el-date-editor-daterange-width: var(--wh-daterange-filter-width)"
       >
         <el-date-picker
           v-model="filters.dateRange"
           type="daterange"
+          unlink-panels
           range-separator="~"
           start-placeholder="创建起"
           end-placeholder="创建止"
           value-format="YYYY-MM-DD"
+          :shortcuts="dateRangeShortcuts"
           class="!w-full"
         />
+      </div>
+      <div
+        class="flex items-center gap-2 h-8 px-2 rounded-lg border border-slate-200 bg-slate-50/80 shrink-0"
+        title="按项目创建日期，仅保留本地日历今日"
+      >
+        <el-switch v-model="onlyTodayCreated" size="small" @change="onOnlyTodayCreatedChange" />
+        <span class="text-xs text-slate-600 whitespace-nowrap">仅看今日创建</span>
       </div>
     </div>
     <p class="text-xs text-slate-500 mb-4">
@@ -770,18 +827,21 @@ async function submitAssignFromProject() {
               <div class="project-attachment-preview">
                 <img
                   v-if="isImageFileName(a.originalName)"
-                  :src="a.url"
+                  :src="resolveFileUrl(a.url)"
                   :alt="a.originalName"
                   class="project-attachment-thumb"
                   @click="openAttachmentImagePreview(a.url)"
                 />
                 <video
                   v-else-if="isVideoFileName(a.originalName)"
-                  :src="a.url"
+                  :key="resolveFileUrl(a.url)"
                   class="project-attachment-video"
                   controls
+                  playsinline
                   preload="metadata"
-                />
+                >
+                  <source :src="resolveFileUrl(a.url)" :type="videoMimeHint(a.originalName)" />
+                </video>
                 <div v-else class="project-attachment-file">
                   <span class="project-attachment-name" :title="a.originalName">{{ a.originalName }}</span>
                 </div>
@@ -900,13 +960,19 @@ async function submitAssignFromProject() {
 </template>
 
 <style scoped>
-/* 覆盖 Element Plus 默认 350px 的 daterange 宽度，避免筛选行被撑满 */
+/* 覆盖 Element Plus 默认 daterange 宽度；与全局 --wh-daterange-filter-width 一致 */
 .project-filter-daterange {
   flex: 0 0 auto;
-  width: var(--el-date-editor-daterange-width, 252px);
+  width: var(--el-date-editor-daterange-width, var(--wh-daterange-filter-width));
+  max-width: 100%;
+  overflow: hidden;
+  border-radius: var(--el-border-radius-base);
 }
 .project-filter-daterange :deep(.el-date-editor--daterange.el-input__wrapper) {
   box-sizing: border-box;
+  width: 100% !important;
+  max-width: 100% !important;
+  --el-date-editor-daterange-width: 100% !important;
 }
 /* 弹窗内下拉：不占满整行，宽度随内容在合理范围内 */
 .project-dialog-select {
@@ -966,7 +1032,7 @@ async function submitAssignFromProject() {
   border: 1px solid #e2e8f0;
   border-radius: 10px;
   background: #fafbfc;
-  overflow: hidden;
+  overflow: visible;
 }
 .project-attachment-preview {
   min-height: 112px;
@@ -974,6 +1040,11 @@ async function submitAssignFromProject() {
   align-items: center;
   justify-content: center;
   background: #fff;
+  border-radius: 10px 10px 0 0;
+  overflow: hidden;
+}
+.project-attachment-preview:has(.project-attachment-video) {
+  overflow: visible;
 }
 .project-attachment-thumb {
   max-width: 100%;
@@ -985,6 +1056,11 @@ async function submitAssignFromProject() {
   width: 100%;
   max-height: 160px;
   vertical-align: middle;
+  object-fit: contain;
+  background: #0f172a;
+  /* 缓解 Chrome 在带 transform 的弹层内硬件合成导致 video 黑屏 */
+  transform: translateZ(0);
+  -webkit-transform: translateZ(0);
 }
 .project-attachment-file {
   padding: 12px;

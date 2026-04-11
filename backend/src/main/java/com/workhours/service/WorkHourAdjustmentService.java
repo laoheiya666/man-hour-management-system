@@ -5,16 +5,12 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.workhours.common.BusinessException;
 import com.workhours.constant.Roles;
 import com.workhours.constant.TaskStatus;
-import com.workhours.entity.Project;
 import com.workhours.entity.Task;
 import com.workhours.entity.User;
 import com.workhours.entity.WorkHourAdjustment;
-import com.workhours.entity.WorkLog;
-import com.workhours.mapper.ProjectMapper;
 import com.workhours.mapper.TaskMapper;
 import com.workhours.mapper.UserMapper;
 import com.workhours.mapper.WorkHourAdjustmentMapper;
-import com.workhours.mapper.WorkLogMapper;
 import com.workhours.util.CurrentUser;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -34,40 +30,15 @@ public class WorkHourAdjustmentService {
 
     private final WorkHourAdjustmentMapper adjustmentMapper;
     private final TaskMapper taskMapper;
-    private final ProjectMapper projectMapper;
-    private final WorkLogMapper workLogMapper;
     private final UserMapper userMapper;
     private final NotificationService notificationService;
     private final TaskService taskService;
 
     /**
-     * 当前员工视角下「若不接受调整则仍按此执行」的工时基线：
-     * pendingLogHours &gt; 最新 WorkLog 实际工时 &gt; stdWorkHourSnapshot &gt; 0.1。
+     * 当前员工视角下「若不接受调整则仍按此执行」的工时基线，与 {@link TaskService#resolveNegotiationBaselineHours} 一致。
      */
     private BigDecimal resolveBaselineHours(Task task) {
-        if (task.getPendingLogHours() != null) {
-            return task.getPendingLogHours();
-        }
-        java.util.List<WorkLog> wls =
-                workLogMapper.selectList(
-                        new LambdaQueryWrapper<WorkLog>()
-                                .eq(WorkLog::getTaskId, task.getId())
-                                .orderByDesc(WorkLog::getId)
-                                .last("LIMIT 20"));
-        for (WorkLog wl : wls) {
-            if (wl.getActualHours() != null && wl.getActualHours().compareTo(java.math.BigDecimal.ZERO) > 0) {
-                return wl.getActualHours();
-            }
-        }
-        if (task.getStdWorkHourSnapshot() != null
-                && task.getStdWorkHourSnapshot().compareTo(BigDecimal.ZERO) > 0) {
-            return task.getStdWorkHourSnapshot();
-        }
-        Project p = projectMapper.selectById(task.getProjectId());
-        if (p != null && p.getStdWorkHour() != null && p.getStdWorkHour().compareTo(BigDecimal.ZERO) > 0) {
-            return p.getStdWorkHour();
-        }
-        return new BigDecimal("0.1");
+        return taskService.resolveNegotiationBaselineHours(task);
     }
 
     private void assertTaskAllowsAdjustmentNegotiation(Task task) {
@@ -375,6 +346,29 @@ public class WorkHourAdjustmentService {
         return a;
     }
 
+    /**
+     * 发起方在对方未处理前撤回：状态改为 WITHDRAWN，并删除对端收到的待办通知（WH_ADJUST / WH_ADJUST_REQUEST）。
+     */
+    @Transactional
+    public WorkHourAdjustment withdraw(Long id) {
+        WorkHourAdjustment a = adjustmentMapper.selectById(id);
+        if (a == null) {
+            throw new BusinessException("记录不存在");
+        }
+        Long uid = CurrentUser.id();
+        if (!Objects.equals(a.getCreatedBy(), uid)) {
+            throw new BusinessException("只能撤回本人发起的协商单");
+        }
+        if (!List.of("PENDING", "PENDING_ADMIN").contains(a.getStatus())) {
+            throw new BusinessException("当前状态不可撤回");
+        }
+        a.setStatus("WITHDRAWN");
+        a.setRespondedAt(LocalDateTime.now());
+        adjustmentMapper.updateById(a);
+        notificationService.revokeWorkHourNegotiationPendingNotifications(a);
+        return a;
+    }
+
     public Page<WorkHourAdjustment> pageForUser(Long userId, int page, int size) {
         return adjustmentMapper.selectPage(
                 new Page<>(page, size),
@@ -459,7 +453,7 @@ public class WorkHourAdjustmentService {
         m.put("userId", userId);
         User u = userMapper.selectById(userId);
         if (u != null) {
-            m.put("userName", u.getUsername());
+            m.put("userName", u.effectiveDisplayName());
             m.put("userAvatar", u.getAvatar());
         }
         return m;
@@ -496,6 +490,15 @@ public class WorkHourAdjustmentService {
             dec.put("plain", a.getAdminDeclineReason());
             dec.put("html", a.getAdminDeclineReasonHtml());
             list.add(dec);
+        } else if ("WITHDRAWN".equals(a.getStatus())) {
+            Map<String, Object> w = new HashMap<>();
+            w.put("kind", "WITHDRAWN");
+            w.put("at", a.getRespondedAt());
+            w.put("label", "发起方已撤回");
+            w.putAll(userBriefForThread(a.getCreatedBy()));
+            w.put("plain", "发起方已撤回此协商单，无需再确认或审批。");
+            w.put("html", null);
+            list.add(w);
         } else if ("CONFIRMED".equals(a.getStatus()) && a.getRespondedAt() != null) {
             Map<String, Object> ok = new HashMap<>();
             ok.put("kind", "AGREED");
@@ -522,6 +525,10 @@ public class WorkHourAdjustmentService {
     }
 
     public Map<String, Object> toApiVo(WorkHourAdjustment a) {
+        return toApiVo(a, null);
+    }
+
+    public Map<String, Object> toApiVo(WorkHourAdjustment a, Long viewerUserId) {
         Map<String, Object> m = new HashMap<>();
         m.put("id", a.getId());
         m.put("taskId", a.getTaskId());
@@ -545,22 +552,28 @@ public class WorkHourAdjustmentService {
         m.put("taskTitle", t != null ? t.getTitle() : null);
         User emp = userMapper.selectById(a.getUserId());
         if (emp != null) {
-            m.put("employeeName", emp.getUsername());
+            m.put("employeeName", emp.effectiveDisplayName());
             m.put("employeeAvatar", emp.getAvatar());
         }
         User creator = userMapper.selectById(a.getCreatedBy());
         if (creator != null) {
-            m.put("createdByName", creator.getUsername());
+            m.put("createdByName", creator.effectiveDisplayName());
             m.put("createdByAvatar", creator.getAvatar());
         }
         if (a.getAdminApproverId() != null) {
             User adm = userMapper.selectById(a.getAdminApproverId());
             if (adm != null) {
-                m.put("adminApproverName", adm.getUsername());
+                m.put("adminApproverName", adm.effectiveDisplayName());
                 m.put("adminApproverAvatar", adm.getAvatar());
             }
         }
         m.put("negotiationThread", buildNegotiationThread(a));
+        if (viewerUserId != null) {
+            boolean canWithdraw =
+                    ("PENDING".equals(a.getStatus()) || "PENDING_ADMIN".equals(a.getStatus()))
+                            && Objects.equals(a.getCreatedBy(), viewerUserId);
+            m.put("canWithdraw", canWithdraw);
+        }
         return m;
     }
 

@@ -35,8 +35,11 @@ public class FileStorageService {
     @PostConstruct
     public void init() throws IOException {
         localRoot = Paths.get(storageProps.getLocal().getRoot()).toAbsolutePath().normalize();
-        Files.createDirectories(localRoot);
-        log.info("文件存储 mode={} 本地根目录: {}", storageProps.getMode(), localRoot);
+        // 仅 local 模式需要本机目录；minio 模式不应在运行目录下自动建 data 文件夹
+        if (isLocal()) {
+            Files.createDirectories(localRoot);
+        }
+        log.info("文件存储 mode={} 本地根目录(仅 local 使用): {}", storageProps.getMode(), localRoot);
     }
 
     public boolean isLocal() {
@@ -125,6 +128,24 @@ public class FileStorageService {
         }
     }
 
+    /**
+     * 当前存储模式下对象是否真实存在（去重命中时若已为 false，应删库记录并重新上传）。
+     */
+    public boolean storageObjectExists(String objectKey) {
+        if (objectKey == null || objectKey.contains("..")) {
+            return false;
+        }
+        if (isLocal()) {
+            try {
+                return Files.isRegularFile(resolveSafe(objectKey));
+            } catch (BusinessException e) {
+                return false;
+            }
+        }
+        MinioStorageService minio = minioStorageProvider.getIfAvailable();
+        return minio != null && minio.objectExists(objectKey);
+    }
+
     private Path resolveSafe(String objectKey) {
         Path p = localRoot.resolve(objectKey).normalize();
         if (!p.startsWith(localRoot)) {
@@ -134,13 +155,9 @@ public class FileStorageService {
     }
 
     /**
-     * 本地模式统一返回相对 URL，避免 {@link ServletUriComponentsBuilder#fromCurrentContextPath()} 在代理场景下生成 127.0.0.1 绝对地址。
+     * 统一返回相对路径，经 {@code GET /api/files/public} 由后端读本地或拉取 MinIO，避免浏览器直连 9000（桶未公开、跨域、同机连局域网 IP 失败等问题）。
      */
     public String publicUrl(String objectKey) {
-        if (!isLocal()) {
-            MinioStorageService minio = minioStorageProvider.getIfAvailable();
-            return minio != null ? minio.publicUrl(objectKey) : "";
-        }
         return "/api/files/public?k=" + java.net.URLEncoder.encode(objectKey, java.nio.charset.StandardCharsets.UTF_8);
     }
 }

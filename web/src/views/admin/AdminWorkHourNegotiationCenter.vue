@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { QuillEditor } from '@vueup/vue-quill'
@@ -62,6 +63,7 @@ const taskSearchLoading = ref(false)
 const createSaving = ref(false)
 const attachUploading = ref(false)
 const adminAttachments = ref<AdjustmentAttachment[]>([])
+const adminAttachUploadPreview = ref<{ url: string; name: string; kind: 'image' | 'video' | 'pdf' } | null>(null)
 
 async function remoteSearchTasks(q: string) {
   taskSearchLoading.value = true
@@ -82,21 +84,38 @@ async function remoteSearchTasks(q: string) {
 }
 
 async function handleAdminAttach(opt: UploadRequestOptions) {
+  const raw = opt.file as File
+  const kind = raw.type.startsWith('image/')
+    ? 'image'
+    : raw.type.startsWith('video/')
+      ? 'video'
+      : raw.type === 'application/pdf'
+        ? 'pdf'
+        : null
+  let localPreviewUrl: string | null = null
+  if (kind) {
+    localPreviewUrl = URL.createObjectURL(raw)
+    adminAttachUploadPreview.value = { url: localPreviewUrl, name: raw.name, kind }
+  }
   attachUploading.value = true
   try {
-    const res = await uploadFile(opt.file as File)
-    if (res.url) {
+    const res = await uploadFile(raw)
+    if (res.url?.trim() || res.objectKey?.trim()) {
       adminAttachments.value.push({
-        url: res.url,
-        originalName: (opt.file as File).name,
+        url: res.url?.trim() || '',
+        originalName: raw.name,
         objectKey: res.objectKey,
       })
       ElMessage.success('已上传')
+    } else {
+      ElMessage.warning('上传未返回文件地址')
     }
     opt.onSuccess?.(res as never)
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '上传失败')
   } finally {
+    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
+    adminAttachUploadPreview.value = null
     attachUploading.value = false
   }
 }
@@ -199,6 +218,10 @@ onMounted(() => {
   void remoteSearchTasks('')
   void applyNegotiationRouteQuery()
 })
+useListAutoRefresh(() => {
+  if (activeTab.value === 'create') return
+  void loadAdjustments()
+}, 25000)
 
 watch(
   () => [route.query.tab, route.query.adjustment],
@@ -245,8 +268,34 @@ function adjStatusLabel(v: string | undefined) {
     CONFIRMED: '已确认',
     REJECTED: '员工已拒绝',
     ADMIN_DECLINED: '管理员已驳回',
+    WITHDRAWN: '已撤回',
   }
   return (v && m[v]) || v || '—'
+}
+
+async function withdrawAdjustment(row: WorkHourAdjustmentRow) {
+  if (!row.canWithdraw) return
+  try {
+    await ElMessageBox.confirm(
+      '撤回后，对方将不再看到待处理的协商与相关通知（已发出的待办通知会删除）。确定撤回？',
+      '撤回协商',
+      { type: 'warning' },
+    )
+    await adjApi.withdrawAdjustment(row.id)
+    ElMessage.success('已撤回')
+    await loadAdjustments()
+    if (detailRow.value?.id === row.id) {
+      try {
+        detailRow.value = await adjApi.getAdjustment(row.id)
+        detailAttachments.value = parseAdjustmentAttachments(detailRow.value.attachmentsJson)
+      } catch {
+        detailOpen.value = false
+      }
+    }
+  } catch (e) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  }
 }
 
 async function approveEmployeeAdjustment(row: WorkHourAdjustmentRow) {
@@ -357,6 +406,28 @@ async function onDeclineSubmit(payload: { plain: string; html: string }) {
                 >
                   <el-button type="primary" plain :loading="attachUploading">上传文件</el-button>
                 </el-upload>
+                <div
+                  v-if="adminAttachUploadPreview"
+                  class="rounded-lg border border-sky-100 bg-sky-50/60 p-3"
+                >
+                  <div class="text-xs text-slate-600 mb-2">正在上传：{{ adminAttachUploadPreview.name }}</div>
+                  <div v-if="adminAttachUploadPreview.kind === 'image'" class="max-h-52 overflow-hidden rounded border bg-white">
+                    <img :src="adminAttachUploadPreview.url" class="max-h-52 w-full object-contain" alt="" />
+                  </div>
+                  <video
+                    v-else-if="adminAttachUploadPreview.kind === 'video'"
+                    :src="adminAttachUploadPreview.url"
+                    controls
+                    playsinline
+                    class="max-h-52 w-full rounded bg-black object-contain"
+                    preload="metadata"
+                  />
+                  <iframe
+                    v-else-if="adminAttachUploadPreview.kind === 'pdf'"
+                    :src="adminAttachUploadPreview.url"
+                    class="h-44 w-full rounded border border-slate-200 bg-white"
+                  />
+                </div>
                 <NegotiationAttachmentsPanel
                   :attachments="adminAttachments"
                   @remove="removeAdminAttach"
@@ -428,6 +499,7 @@ async function onDeclineSubmit(payload: { plain: string; html: string }) {
             <el-option label="已确认" value="CONFIRMED" />
             <el-option label="员工已拒绝" value="REJECTED" />
             <el-option label="管理员已驳回" value="ADMIN_DECLINED" />
+            <el-option label="已撤回" value="WITHDRAWN" />
           </el-select>
           <el-input-number
             v-model="adjFilters.taskId"
@@ -473,13 +545,19 @@ async function onDeclineSubmit(payload: { plain: string; html: string }) {
             </template>
           </el-table-column>
           <el-table-column label="时间" width="180" prop="createdAt" />
-          <el-table-column label="操作" width="160" fixed="right">
+          <el-table-column label="操作" width="200" fixed="right">
             <template #default="{ row }">
               <template v-if="row.status === 'PENDING_ADMIN'">
                 <el-button type="success" link @click="approveEmployeeAdjustment(row)">通过</el-button>
                 <el-button type="danger" link @click="declineEmployeeAdjustment(row)">驳回</el-button>
               </template>
-              <span v-else class="text-slate-400 text-xs">—</span>
+              <el-button v-if="row.canWithdraw" type="warning" link @click="withdrawAdjustment(row)">
+                撤回
+              </el-button>
+              <span
+                v-if="row.status !== 'PENDING_ADMIN' && !row.canWithdraw"
+                class="text-slate-400 text-xs"
+              >—</span>
             </template>
           </el-table-column>
         </el-table>
@@ -500,6 +578,9 @@ async function onDeclineSubmit(payload: { plain: string; html: string }) {
 
     <el-drawer v-model="detailOpen" title="协商详情" size="520px" destroy-on-close>
       <template v-if="detailRow">
+        <div v-if="detailRow.canWithdraw" class="mb-3">
+          <el-button type="warning" plain size="small" @click="withdrawAdjustment(detailRow)">撤回申请</el-button>
+        </div>
         <p class="text-sm text-slate-600">
           单号 #{{ detailRow.id }} · {{ detailRow.taskTitle || '任务' }} · 任务ID {{ detailRow.taskId }} ·
           {{ detailRow.oldHours }}h → {{ detailRow.newHours }}h

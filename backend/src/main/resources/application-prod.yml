@@ -1,0 +1,37 @@
+# 生产环境（服务器 API 与 MinIO 对外：10.61.21.119）
+# 启动示例：
+#   java -jar target/workhours-backend-1.0.0.jar --spring.profiles.active=prod
+# MySQL 可与 MinIO、Jar 同机：保持 MYSQL_HOST=127.0.0.1 或省略；库账号可用环境变量覆盖。
+
+spring:
+  config:
+    activate:
+      on-profile: prod
+
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:127.0.0.1}:${MYSQL_PORT:3306}/workhours?createDatabaseIfNotExist=true&useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:123456}
+
+mybatis-plus:
+  configuration:
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+
+app:
+  # deploy：空库仅建管理员，无演示用户/示例项目；分类等仍由 ProjectCategoryInitializer 写入默认行
+  init:
+    enabled: true
+    run-mode: deploy
+    deploy-admin-initial-password: ${ADMIN_INITIAL_PASSWORD:admin123}
+  storage:
+    mode: minio
+  minio:
+    # 服务端连 MinIO：同机请用 127.0.0.1，否则 JVM 可能报 Failed to connect to /局域网IP:9000（MinIO 仅监听回环或未对网卡开放时）
+    endpoint: http://127.0.0.1:9000
+    # 浏览器 / <video src> 使用的直链前缀（可与 endpoint 不同）；须能从用户电脑访问，且桶策略允许读或再走反向代理暴露 9000
+    public-endpoint: http://10.61.21.119:9000
+    access-key: minioadmin
+    secret-key: minioadmin
+    bucket: workhours
+  mock-data:
+    enabled: false

@@ -54,8 +54,32 @@ const remainEnabled = computed(
   () => task.value?.status === 'IN_PROGRESS' || task.value?.status === 'SENT_BACK'
 )
 const taskIdRef = computed(() => (Number.isFinite(taskId.value) ? taskId.value : undefined))
-const submitDeadlineRef = computed(() => task.value?.submitDeadline ?? null)
-const { secondsToDeadline, warn15Min } = useTaskRemain(taskIdRef, remainEnabled, submitDeadlineRef)
+/** 与后端 remain 一致：已打回时取提交截止与返工截止中较晚者 */
+const effectiveDeadlineForRemain = computed(() => {
+  const t = task.value
+  if (!t) return null
+  const s = t.submitDeadline
+  const r = t.reworkDeadline
+  if (t.status === 'SENT_BACK' && r) {
+    if (!s) return r
+    const msS = Date.parse(String(s).includes('T') ? String(s) : String(s).replace(' ', 'T'))
+    const msR = Date.parse(String(r).includes('T') ? String(r) : String(r).replace(' ', 'T'))
+    if (Number.isNaN(msS)) return r
+    if (Number.isNaN(msR)) return s
+    return msS >= msR ? s : r
+  }
+  return s ?? null
+})
+const { secondsToDeadline, warn15Min } = useTaskRemain(taskIdRef, remainEnabled, effectiveDeadlineForRemain)
+
+const showSeparateReworkDeadline = computed(() => {
+  const t = task.value
+  if (!t?.reworkDeadline) return false
+  if (!t.submitDeadline) return true
+  const a = String(t.reworkDeadline).replace(/\.\d+$/, '').replace('T', ' ').trim()
+  const b = String(t.submitDeadline).replace(/\.\d+$/, '').replace('T', ' ').trim()
+  return a !== b
+})
 
 /** 进行中/打回且未达延期上限、无在审申请时，可在提交截止旁申请延期 */
 const showDelayApply = computed(() => {
@@ -431,7 +455,9 @@ onBeforeUnmount(() => {
               </el-tooltip>
             </div>
           </el-descriptions-item>
-          <el-descriptions-item label="返工截止">{{ fmtDateTime(task.reworkDeadline) }}</el-descriptions-item>
+          <el-descriptions-item v-if="showSeparateReworkDeadline" label="返工截止">{{
+            fmtDateTime(task.reworkDeadline)
+          }}</el-descriptions-item>
           <el-descriptions-item label="返工轮次（管理员打回）" :span="2">
             <div class="flex items-center gap-2 flex-wrap">
               <span>{{ task.reworkRound ?? 0 }}</span>

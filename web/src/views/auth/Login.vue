@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { ElMessage } from 'element-plus'
+import { ElMessage, ElMessageBox } from 'element-plus'
 import { useAuthStore } from '@/stores/auth'
 import { useNotificationStore } from '@/stores/notification'
 import { unlockNotificationSoundFromUserGesture } from '@/utils/notificationSound'
@@ -16,6 +16,26 @@ const form = reactive({
   username: '',
   password: '',
 })
+
+watch(
+  () => route.query.banned,
+  (b) => {
+    if (b !== '1') return
+    const raw = route.query.reason
+    let msg = '您的账号已被封禁，无法使用系统。如有疑问请联系管理员。'
+    if (typeof raw === 'string' && raw.trim()) {
+      try {
+        msg = decodeURIComponent(raw)
+      } catch {
+        msg = raw
+      }
+    }
+    void ElMessageBox.alert(msg, '账号封禁', { type: 'warning', confirmButtonText: '知道了' }).finally(() => {
+      router.replace({ path: '/login' })
+    })
+  },
+  { immediate: true },
+)
 
 async function submit() {
   if (!form.username || !form.password) {
@@ -34,8 +54,8 @@ async function submit() {
     }
     const r = auth.user?.role === 'ADMIN' ? '/admin/dashboard' : '/employee/dashboard'
     router.replace(r)
-  } catch {
-    ElMessage.error('登录失败，请检查账号或后端服务')
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '登录失败，请检查账号或后端服务')
   } finally {
     loading.value = false
   }

@@ -3,9 +3,9 @@ server:
   # 显式监听所有网卡，便于局域网/其他机器访问（非仅 127.0.0.1）
   address: 0.0.0.0
   tomcat:
-    # 与 spring.servlet.multipart 对齐，避免大快传/压缩包被 Tomcat 默认限制切断导致前端 Network Error
-    max-http-form-post-size: 120MB
-    max-swallow-size: 120MB
+    # 与 spring.servlet.multipart 对齐；数 GB 单文件上传时须与 Nginx client_max_body_size 一致
+    max-http-form-post-size: 36GB
+    max-swallow-size: 36GB
 
 spring:
   autoconfigure:
@@ -25,8 +25,10 @@ spring:
       write-dates-as-timestamps: false
   servlet:
     multipart:
-      max-file-size: 100MB
-      max-request-size: 120MB
+      # 单文件可达数 GB（先落 JVM 临时目录再转存）；整请求需略大于单文件（boundary 等）
+      # 更大请同步调大 Nginx client_max_body_size、server.tomcat 与本处，并保证磁盘与 MinIO/本地目录空间充足
+      max-file-size: 32GB
+      max-request-size: 36GB
   data:
     redis:
       host: ${REDIS_HOST:127.0.0.1}
@@ -55,12 +57,18 @@ app:
     secret: WorkHoursEnterpriseJwtSecretKeyMustBeLongEnough256Bits!!
     expiration-ms: 86400000
   minio:
+    # JVM 连 MinIO API（同机务必 127.0.0.1）；浏览器访问文件统一走 /api/files/public，一般不需填 public-endpoint
     endpoint: http://127.0.0.1:9000
+    public-endpoint: ''
     access-key: minioadmin
     secret-key: minioadmin
     bucket: workhours
   init:
     enabled: true
+    # 默认 deploy：即使未加 --spring.profiles.active=prod 也不会灌演示/模拟数据（适合直接 java -jar 上服务器）
+    # 本地要演示账号 + 示例项目 + 大批量模拟数据：启动时加 --spring.profiles.active=local（见 application-local.yml）
+    run-mode: deploy
+    deploy-admin-initial-password: ${ADMIN_INITIAL_PASSWORD:admin123}
   mock-data:
-    # 为 true 时启动后自动写入测试数据（100 项目、mock_u01–mock_u10、50 任务，幂等）
-    enabled: true
+    # false：不自动写入 100 项目等批量测试数据（与 run-mode=local 配合可在 application-local.yml 打开）
+    enabled: false

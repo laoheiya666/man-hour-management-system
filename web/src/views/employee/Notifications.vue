@@ -105,8 +105,8 @@ async function removeRow(row: AppNotification) {
     await load()
     await loadTabCounts()
     await notificationStore.refreshUnreadCount()
-  } catch {
-    ElMessage.error('删除失败')
+  } catch (e: unknown) {
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
   }
 }
 

@@ -15,8 +15,8 @@ import {
   CollectionTag,
   SetUp,
 } from '@element-plus/icons-vue'
-import { resolveFileUrl } from '@/utils/fileUrl'
 import { useAuthStore } from '@/stores/auth'
+import PreviewAvatar from '@/components/common/PreviewAvatar.vue'
 import { useNotificationStore } from '@/stores/notification'
 import { useDisplaySettingsStore } from '@/stores/displaySettings'
 import { unlockNotificationSoundFromUserGesture } from '@/utils/notificationSound'
@@ -76,12 +76,6 @@ const menuBeforeHours = [
   { path: '/admin/projects', title: '项目', icon: FolderOpened },
   { path: '/admin/tasks', title: '任务', icon: List },
 ]
-
-const headerAvatarSrc = computed(() => {
-  const a = auth.user?.avatar
-  if (!a) return undefined
-  return resolveFileUrl(a)
-})
 
 const menuAfterHours = [
   { path: '/admin/forum', title: '论坛', icon: ChatDotRound },
@@ -157,14 +151,12 @@ const menuAfterHours = [
           </el-badge>
           <el-dropdown trigger="click">
             <span class="el-dropdown-link flex items-center gap-2 cursor-pointer text-[#1e293b]">
-              <el-avatar
+              <PreviewAvatar
                 :key="`${auth.user?.id ?? ''}-${auth.user?.avatar || ''}`"
                 :size="32"
-                :src="headerAvatarSrc"
-                class="!bg-[#3b82f6]"
-              >{{
-                auth.user?.displayName?.[0] || auth.user?.username?.[0] || 'A'
-              }}</el-avatar>
+                :src="auth.user?.avatar"
+                :fallback-text="auth.user?.displayName || auth.user?.username || 'A'"
+              />
               <span class="text-sm font-medium">{{ auth.user?.displayName || auth.user?.username }}</span>
             </span>
             <template #dropdown>

@@ -19,8 +19,8 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 
 /**
- * 在表结构已就绪的前提下：若 users 表无任何用户，则插入演示账号与示例业务数据；
- * 若已有用户则认为满足基本运行条件，跳过。
+ * 在表结构已就绪的前提下：若 users 表无任何用户则初始化账号；
+ * deploy 仅管理员；local 另含演示业务数据。若已有用户则跳过。
  */
 @Component
 @Order(2)
@@ -30,6 +30,7 @@ public class DataInitializer implements CommandLineRunner {
 
     private static final Logger log = LoggerFactory.getLogger(DataInitializer.class);
 
+    private final AppInitProperties appInitProperties;
     private final UserMapper userMapper;
     private final ProjectMapper projectMapper;
     private final TaskMapper taskMapper;
@@ -42,10 +43,25 @@ public class DataInitializer implements CommandLineRunner {
     public void run(String... args) {
         Long cnt = userMapper.selectCount(new LambdaQueryWrapper<User>());
         if (cnt != null && cnt > 0) {
-            log.info("检测到已有用户数据（{} 条），跳过演示数据初始化。", cnt);
+            log.info("检测到已有用户数据（{} 条），跳过空库初始化。", cnt);
             return;
         }
-        log.info("用户表为空，写入演示账号与示例数据…");
+        if (appInitProperties.isDeployMode()) {
+            log.info("运行模式 deploy：用户表为空，仅创建管理员账号（不写入演示/测试业务数据）…");
+            User admin = new User();
+            admin.setUsername("admin");
+            String initialPw = appInitProperties.getDeployAdminInitialPassword();
+            if (initialPw == null || initialPw.isBlank()) {
+                initialPw = "admin123";
+            }
+            admin.setPassword(passwordEncoder.encode(initialPw));
+            admin.setRole(Roles.ADMIN);
+            admin.setLevelScore(80);
+            userMapper.insert(admin);
+            return;
+        }
+
+        log.info("运行模式 local：用户表为空，写入演示账号与示例数据…");
         User admin = new User();
         admin.setUsername("admin");
         admin.setPassword(passwordEncoder.encode("admin123"));

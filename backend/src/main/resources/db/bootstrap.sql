@@ -5,6 +5,7 @@ SET FOREIGN_KEY_CHECKS = 0;
 CREATE TABLE IF NOT EXISTS users (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   username VARCHAR(64) NOT NULL UNIQUE,
+  display_name VARCHAR(128) DEFAULT NULL COMMENT '显示名称，空则界面用 username；非空时全局唯一（与 username 共用命名空间）',
   password VARCHAR(255) NOT NULL,
   avatar VARCHAR(512) DEFAULT NULL,
   role VARCHAR(32) NOT NULL DEFAULT 'USER' COMMENT 'ADMIN, USER',
@@ -12,8 +13,10 @@ CREATE TABLE IF NOT EXISTS users (
   work_hour_simple_export_columns TEXT DEFAULT NULL COMMENT '个人简版工时导出列JSON，空=全站默认',
   work_hour_export_summary TINYINT(1) NOT NULL DEFAULT 1 COMMENT '员工：工时导出是否附带汇总区；管理端导出用系统设置',
   task_list_active_only TINYINT(1) NOT NULL DEFAULT 0 COMMENT '任务列表「仅看在办」偏好，跨端同步',
+  banned_until DATETIME DEFAULT NULL COMMENT '封禁截止时间，NULL=未封禁；极大年份表示永久',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+  updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  UNIQUE KEY uk_users_display_name (display_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE TABLE IF NOT EXISTS project_categories (
@@ -191,7 +194,7 @@ CREATE TABLE IF NOT EXISTS posts (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   user_id BIGINT NOT NULL,
   title VARCHAR(255) NOT NULL,
-  content TEXT NOT NULL,
+  content LONGTEXT NOT NULL COMMENT '帖子富文本 HTML；大附件应走 post_files/MinIO，勿整文件塞入正文',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_post_user FOREIGN KEY (user_id) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

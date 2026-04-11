@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive, ref } from 'vue'
+import { nextTick, reactive, ref } from 'vue'
 import { QuillEditor } from '@vueup/vue-quill'
 import '@vueup/vue-quill/dist/vue-quill.snow.css'
 import { ElMessage } from 'element-plus'
@@ -8,6 +8,8 @@ import type { AnnouncementAttachment } from '@/api/announcements'
 import AnnouncementAttachmentsEditor from '@/components/AnnouncementAttachmentsEditor.vue'
 
 const editor = ref('')
+/** 发布后强制重建富文本，清空 Quill 内部状态 */
+const editorKey = ref(0)
 const form = reactive({
   title: '',
   mandatory: true,
@@ -41,8 +43,14 @@ async function publish() {
     })
     ElMessage.success('已发布')
     form.title = ''
+    form.mandatory = true
+    form.pinned = false
+    form.sortLevel = 10
+    form.requireConfirm = true
     editor.value = ''
     publishAttachments.value = []
+    editorKey.value += 1
+    await nextTick()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '发布失败')
   } finally {
@@ -77,6 +85,7 @@ async function publish() {
       <el-form-item label="正文">
         <div class="announcement-quill-host">
           <QuillEditor
+            :key="editorKey"
             v-model:content="editor"
             content-type="html"
             theme="snow"

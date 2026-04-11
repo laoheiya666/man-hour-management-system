@@ -1,12 +1,18 @@
 package com.workhours.config;
 
+import com.workhours.service.TaskService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.CommandLineRunner;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Lazy;
 import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Component;
+
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 /**
  * 为已存在库补充 tasks 表字段（新装库由 bootstrap.sql 已含列）。
@@ -19,9 +25,11 @@ public class DatabaseColumnMigration implements CommandLineRunner {
     private static final Logger log = LoggerFactory.getLogger(DatabaseColumnMigration.class);
 
     private final JdbcTemplate jdbcTemplate;
+    private final TaskService taskService;
 
-    public DatabaseColumnMigration(JdbcTemplate jdbcTemplate) {
+    public DatabaseColumnMigration(JdbcTemplate jdbcTemplate, @Lazy TaskService taskService) {
         this.jdbcTemplate = jdbcTemplate;
+        this.taskService = taskService;
     }
 
     @Override
@@ -38,6 +46,11 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                     "ALTER TABLE users ADD COLUMN work_hour_export_summary TINYINT(1) NOT NULL DEFAULT 1 COMMENT '员工：工时导出是否附带Excel汇总'");
             addColumnIfMissing("users", "task_list_active_only",
                     "ALTER TABLE users ADD COLUMN task_list_active_only TINYINT(1) NOT NULL DEFAULT 0 COMMENT '任务列表仅看在办偏好'");
+            addColumnIfMissing("users", "display_name",
+                    "ALTER TABLE users ADD COLUMN display_name VARCHAR(128) DEFAULT NULL COMMENT '显示名称，空则界面用 username'");
+            ensureUsersDisplayNameUniqueIndex();
+            addColumnIfMissing("users", "banned_until",
+                    "ALTER TABLE users ADD COLUMN banned_until DATETIME DEFAULT NULL COMMENT '封禁截止时间，NULL=未封禁'");
             ensureProjectCategoriesTable();
             ensureProjectFilesTable();
             ensureLevelTiersTable();
@@ -102,6 +115,7 @@ public class DatabaseColumnMigration implements CommandLineRunner {
             addColumnIfMissing("comments", "parent_id",
                     "ALTER TABLE comments ADD COLUMN parent_id BIGINT DEFAULT NULL");
             widenCommentsContentToMediumtext();
+            widenPostsContentToLongtext();
             ensurePostViewsTable();
             ensurePostFilesTable();
             ensurePostFavoritesTable();
@@ -109,8 +123,71 @@ public class DatabaseColumnMigration implements CommandLineRunner {
             addColumnIfMissing("task_files", "timeline_event_id",
                     "ALTER TABLE task_files ADD COLUMN timeline_event_id BIGINT DEFAULT NULL COMMENT '关联时间线事件，NULL=草稿'");
             ensureTaskFilesTimelineIndexAndFk();
+            repairUnderbookedAutoApprovalWorkLogs();
         } catch (Exception e) {
             log.warn("列增量迁移跳过或失败（可忽略若已最新）: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 旧版审核通过优先按起止时间折算入账，可能少于分配/项目标准工时。
+     * 对系统生成的「审核通过」类记录且实际入账低于合同工时的行，对齐为快照或项目标准，并刷新项目 last_completed_work_hours。
+     * 幂等：对齐后与合同相等，不再命中条件。
+     */
+    private void repairUnderbookedAutoApprovalWorkLogs() {
+        try {
+            if (!tableExists("work_logs") || !tableExists("tasks") || !tableExists("projects")) {
+                return;
+            }
+            boolean hasAdj = tableExists("work_hour_adjustments");
+            String noConfirmedAdj =
+                    hasAdj
+                            ? """
+                              AND NOT EXISTS (
+                                SELECT 1 FROM work_hour_adjustments wha
+                                WHERE wha.task_id = t.id AND wha.status = 'CONFIRMED'
+                              )
+                              """
+                            : "";
+            String selectPids =
+                    """
+                            SELECT DISTINCT t.project_id FROM work_logs wl
+                            INNER JOIN tasks t ON t.id = wl.task_id AND t.status = 'COMPLETED'
+                            INNER JOIN projects p ON p.id = t.project_id
+                            WHERE (wl.remark = '审核通过' OR wl.remark = '审核通过（返工段）')
+                              AND COALESCE(NULLIF(t.std_work_hour_snapshot, 0), NULLIF(p.std_work_hour, 0)) IS NOT NULL
+                              AND wl.actual_hours IS NOT NULL
+                              AND wl.actual_hours < COALESCE(NULLIF(t.std_work_hour_snapshot, 0), NULLIF(p.std_work_hour, 0))
+                            """
+                            + noConfirmedAdj;
+            List<Long> projectIds = jdbcTemplate.queryForList(selectPids, Long.class);
+            if (projectIds == null || projectIds.isEmpty()) {
+                return;
+            }
+            Set<Long> uniqueProjectIds = new LinkedHashSet<>(projectIds);
+            String updateLogs =
+                    """
+                            UPDATE work_logs wl
+                            INNER JOIN tasks t ON t.id = wl.task_id AND t.status = 'COMPLETED'
+                            INNER JOIN projects p ON p.id = t.project_id
+                            SET wl.actual_hours = COALESCE(NULLIF(t.std_work_hour_snapshot, 0), NULLIF(p.std_work_hour, 0))
+                            WHERE (wl.remark = '审核通过' OR wl.remark = '审核通过（返工段）')
+                              AND COALESCE(NULLIF(t.std_work_hour_snapshot, 0), NULLIF(p.std_work_hour, 0)) IS NOT NULL
+                              AND wl.actual_hours IS NOT NULL
+                              AND wl.actual_hours < COALESCE(NULLIF(t.std_work_hour_snapshot, 0), NULLIF(p.std_work_hour, 0))
+                            """
+                            + noConfirmedAdj;
+            int updated = jdbcTemplate.update(updateLogs);
+            if (updated > 0) {
+                for (Long pid : uniqueProjectIds) {
+                    if (pid != null) {
+                        taskService.refreshProjectLastCompletedWorkHours(pid);
+                    }
+                }
+                log.info("已修复偏低的审核入账工时 {} 条，并刷新 {} 个项目 last_completed_work_hours", updated, uniqueProjectIds.size());
+            }
+        } catch (Exception e) {
+            log.warn("修复历史入账工时跳过: {}", e.getMessage());
         }
     }
 
@@ -276,6 +353,25 @@ public class DatabaseColumnMigration implements CommandLineRunner {
         log.info("已创建表 post_favorites");
     }
 
+    /** 非空 display_name 与 username 共用全局唯一；若库中已有重复则跳过建索引，由应用层校验。 */
+    private void ensureUsersDisplayNameUniqueIndex() {
+        try {
+            if (!tableExists("users")) {
+                return;
+            }
+            Integer n = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = DATABASE() AND table_name = 'users' AND index_name = 'uk_users_display_name'",
+                    Integer.class);
+            if (n != null && n > 0) {
+                return;
+            }
+            jdbcTemplate.execute("ALTER TABLE users ADD UNIQUE KEY uk_users_display_name (display_name)");
+            log.info("已添加索引 users.uk_users_display_name");
+        } catch (Exception e) {
+            log.warn("添加 users.display_name 唯一索引跳过（若存在重复数据需先清理）: {}", e.getMessage());
+        }
+    }
+
     private boolean tableExists(String table) {
         Integer n = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = ?",
@@ -350,6 +446,35 @@ public class DatabaseColumnMigration implements CommandLineRunner {
             }
         } catch (Exception e) {
             log.warn("回填 assigned_at 跳过: {}", e.getMessage());
+        }
+    }
+
+    /**
+     * 帖子正文旧库多为 TEXT（约 64KB），富文本/内嵌图易超限；改为 LONGTEXT（MySQL 单字段约 4GB 上限）。
+     * 超大附件仍应走 MinIO + post_files，勿把整文件二进制塞进 content。
+     */
+    private void widenPostsContentToLongtext() {
+        try {
+            if (!tableExists("posts")) {
+                return;
+            }
+            String dataType = jdbcTemplate.queryForObject(
+                    """
+                            SELECT DATA_TYPE FROM information_schema.COLUMNS
+                            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'posts' AND COLUMN_NAME = 'content'
+                            """,
+                    String.class);
+            if (dataType == null) {
+                return;
+            }
+            if ("longtext".equalsIgnoreCase(dataType)) {
+                return;
+            }
+            jdbcTemplate.execute(
+                    "ALTER TABLE posts MODIFY COLUMN content LONGTEXT NOT NULL COMMENT '帖子富文本 HTML；大附件应走 post_files/MinIO'");
+            log.info("已扩展 posts.content 为 LONGTEXT（原类型: {}）", dataType);
+        } catch (Exception e) {
+            log.warn("扩展 posts.content 跳过: {}", e.getMessage());
         }
     }
 

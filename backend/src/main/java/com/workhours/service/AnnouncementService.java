@@ -285,7 +285,9 @@ public class AnnouncementService {
     public Page<Map<String, Object>> readerPage(long announcementId, int page, int size) {
         int offset = (page - 1) * size;
         String sql = """
-                SELECT u.username AS username, u.id AS userId,
+                SELECT u.username AS username,
+                       COALESCE(NULLIF(TRIM(u.display_name), ''), u.username) AS displayName,
+                       u.id AS userId,
                        r.view_count AS viewCount, r.read_at AS readAt,
                        r.last_view_at AS lastViewAt, r.confirmed_at AS confirmedAt
                 FROM user_announcement_reads r

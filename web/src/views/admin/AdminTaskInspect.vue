@@ -18,6 +18,7 @@ import {
   resolveFileUrl,
   triggerFileDownload,
 } from '@/utils/fileUrl'
+import { isElMessageBoxCancel } from '@/utils/elMessageBox'
 
 const imagePreviewVisible = ref(false)
 const imagePreviewUrls = ref<string[]>([])
@@ -35,8 +36,31 @@ const remainEnabled = computed(
   () => task.value?.status === 'IN_PROGRESS' || task.value?.status === 'SENT_BACK'
 )
 const taskIdRef = computed(() => (Number.isFinite(taskId.value) ? taskId.value : undefined))
-const submitDeadlineRef = computed(() => task.value?.submitDeadline ?? null)
-const { secondsToDeadline, warn15Min } = useTaskRemain(taskIdRef, remainEnabled, submitDeadlineRef)
+const effectiveDeadlineForRemain = computed(() => {
+  const t = task.value
+  if (!t) return null
+  const s = t.submitDeadline
+  const r = t.reworkDeadline
+  if (t.status === 'SENT_BACK' && r) {
+    if (!s) return r
+    const msS = Date.parse(String(s).includes('T') ? String(s) : String(s).replace(' ', 'T'))
+    const msR = Date.parse(String(r).includes('T') ? String(r) : String(r).replace(' ', 'T'))
+    if (Number.isNaN(msS)) return r
+    if (Number.isNaN(msR)) return s
+    return msS >= msR ? s : r
+  }
+  return s ?? null
+})
+const { secondsToDeadline, warn15Min } = useTaskRemain(taskIdRef, remainEnabled, effectiveDeadlineForRemain)
+
+const showSeparateReworkDeadline = computed(() => {
+  const t = task.value
+  if (!t?.reworkDeadline) return false
+  if (!t.submitDeadline) return true
+  const a = String(t.reworkDeadline).replace(/\.\d+$/, '').replace('T', ' ').trim()
+  const b = String(t.submitDeadline).replace(/\.\d+$/, '').replace('T', ' ').trim()
+  return a !== b
+})
 
 const delayApproveMode = ref<'15' | '30' | 'custom'>('15')
 const delayApproveCustomMinutes = ref(60)
@@ -193,8 +217,9 @@ async function quickApprove() {
     await tasksApi.reviewApproveTask(task.value.id)
     ElMessage.success('已通过')
     await load()
-  } catch {
-    /* cancel */
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
   }
 }
 
@@ -360,7 +385,9 @@ onMounted(() => {
           </el-descriptions-item>
           <el-descriptions-item label="已延期次数">{{ task.delayCount ?? 0 }} / 2</el-descriptions-item>
           <el-descriptions-item label="提交截止">{{ fmtDateTime(task.submitDeadline) }}</el-descriptions-item>
-          <el-descriptions-item label="返工截止">{{ fmtDateTime(task.reworkDeadline) }}</el-descriptions-item>
+          <el-descriptions-item v-if="showSeparateReworkDeadline" label="返工截止">{{
+            fmtDateTime(task.reworkDeadline)
+          }}</el-descriptions-item>
           <el-descriptions-item v-if="task.pendingDelayMinutes != null" label="待审延期" :span="2">
             <span class="text-amber-800 font-medium">{{
               task.pendingDelayMinutes === 0 ? '员工已申请延期，待您设定延长时长' : `员工申请延长 ${task.pendingDelayMinutes} 分钟`

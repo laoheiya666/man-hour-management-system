@@ -60,7 +60,9 @@ public class TaskController {
             @RequestParam(required = false) Boolean activeOnly,
             @RequestParam(required = false) Boolean negotiationPick,
             @RequestParam(required = false) String sortBy,
-            @RequestParam(required = false) String sortOrder
+            @RequestParam(required = false) String sortOrder,
+            @RequestParam(required = false) String createdFrom,
+            @RequestParam(required = false) String createdTo
     ) {
         User viewer = userMapper.selectById(CurrentUser.id());
         boolean employeeList = viewer != null && Roles.USER.equals(viewer.getRole());
@@ -79,7 +81,9 @@ public class TaskController {
                         activeOnly,
                         negotiationPick,
                         sortBy,
-                        sortOrder);
+                        sortOrder,
+                        createdFrom,
+                        createdTo);
         Map<String, Object> res = new HashMap<>();
         if (employeeList) {
             res.put("records", p.getRecords().stream().map(taskService::toEmployeeVo).collect(Collectors.toList()));

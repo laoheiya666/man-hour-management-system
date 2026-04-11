@@ -102,8 +102,26 @@ public class MinioStorageService {
     }
 
     public String publicUrl(String objectKey) {
-        String ep = props.getEndpoint().replaceAll("/$", "");
+        String ep = props.publicBaseUrl();
         return ep + "/" + props.getBucket() + "/" + objectKey;
+    }
+
+    /**
+     * 对象是否存在于当前桶（用于去重后校验，避免库里有记录但 MinIO 已清空/换桶导致 “Object does not exist”）。
+     */
+    public boolean objectExists(String objectKey) {
+        if (objectKey == null || objectKey.isBlank()) {
+            return false;
+        }
+        try {
+            ensureBucketInternal();
+            minioClient.statObject(
+                    StatObjectArgs.builder().bucket(props.getBucket()).object(objectKey).build());
+            return true;
+        } catch (Exception e) {
+            log.debug("MinIO 对象不存在或无法访问: {} — {}", objectKey, e.getMessage());
+            return false;
+        }
     }
 
     /** 读取对象大小与类型（用于带 Content-Disposition 的代理下载）。 */
@@ -119,6 +137,22 @@ public class MinioStorageService {
         try (GetObjectResponse r =
                      minioClient.getObject(
                              GetObjectArgs.builder().bucket(props.getBucket()).object(objectKey).build())) {
+            r.transferTo(out);
+        }
+    }
+
+    /** 区间读取，供 HTTP Range / 视频 seek */
+    public void streamObjectRangeToOutputStream(String objectKey, long offset, long length, OutputStream out)
+            throws Exception {
+        ensureBucketInternal();
+        try (GetObjectResponse r =
+                     minioClient.getObject(
+                             GetObjectArgs.builder()
+                                     .bucket(props.getBucket())
+                                     .object(objectKey)
+                                     .offset(offset)
+                                     .length(length)
+                                     .build())) {
             r.transferTo(out);
         }
     }

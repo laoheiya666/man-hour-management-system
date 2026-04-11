@@ -23,6 +23,8 @@ export function uploadFile(filePath, formData = {}, options = {}) {
       name: options.name || 'file',
       formData,
       header,
+      // 大文件慢传（数 GB）：毫秒；过小会在传完前报 fail
+      timeout: options.timeout ?? 86400000,
       success: (res) => {
         const { statusCode, data } = res
         if (statusCode >= 200 && statusCode < 300) {

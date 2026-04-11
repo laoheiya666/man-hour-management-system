@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as catApi from '@/api/projectCategories'
 import type { ProjectCategory } from '@/api/projectCategories'
 import { normalizePage } from '@/utils/pageData'
 import { adminListRowSeq } from '@/utils/adminListSeq'
+import { isElMessageBoxCancel } from '@/utils/elMessageBox'
 
 const loading = ref(false)
 const rows = ref<ProjectCategory[]>([])
@@ -43,6 +45,7 @@ async function load() {
 }
 
 onMounted(load)
+useListAutoRefresh(load, 30000)
 
 function onPageChange(p: number) {
   page.current = p
@@ -112,8 +115,9 @@ async function remove(row: ProjectCategory) {
     await catApi.deleteProjectCategory(row.id)
     ElMessage.success('已删除')
     await load()
-  } catch {
-    /* cancel */
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
   }
 }
 </script>

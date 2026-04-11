@@ -84,6 +84,14 @@ public class UserController {
         return R.ok(userService.toMeVo(userService.getById(CurrentUser.id())));
     }
 
+    /** 当前用户修改自己的显示名（空串表示清除自定义名，界面回落为登录名） */
+    @PutMapping("/me/display-name")
+    public R<Map<String, Object>> updateMyDisplayName(@RequestBody DisplayNameBody body) {
+        String raw = body != null ? body.getDisplayName() : null;
+        userService.updateMyDisplayName(CurrentUser.id(), raw);
+        return R.ok(userService.toMeVo(userService.getById(CurrentUser.id())));
+    }
+
     @GetMapping
     @PreAuthorize("hasRole('ADMIN')")
     public R<Map<String, Object>> list(
@@ -103,14 +111,16 @@ public class UserController {
     @PostMapping
     @PreAuthorize("hasRole('ADMIN')")
     public R<Map<String, Object>> create(@RequestBody UserBody body) {
-        User u = userService.create(body.getUsername(), body.getPassword(), body.getRole(), body.getLevelScore());
+        User u = userService.create(
+                body.getUsername(), body.getPassword(), body.getRole(), body.getLevelScore(), body.getDisplayName());
         return R.ok(userService.toVo(u));
     }
 
     @PutMapping("/{id}")
     @PreAuthorize("hasRole('ADMIN')")
     public R<Map<String, Object>> update(@PathVariable Long id, @RequestBody UserBody body) {
-        userService.update(id, body.getUsername(), body.getPassword(), body.getRole(), body.getLevelScore());
+        userService.update(
+                id, body.getUsername(), body.getPassword(), body.getRole(), body.getLevelScore(), body.getDisplayName());
         return R.ok(userService.toVo(userService.getById(id)));
     }
 
@@ -119,6 +129,24 @@ public class UserController {
     @PreAuthorize("hasRole('ADMIN')")
     public R<Map<String, Object>> updateUserAvatar(@PathVariable Long id, @RequestBody AvatarBody body) {
         userService.updateAvatar(id, body != null ? body.getAvatarUrl() : null);
+        return R.ok(userService.toVo(userService.getById(id)));
+    }
+
+    /** 管理员：封禁用户（时长由 preset / customHours 决定） */
+    @PutMapping("/{id}/ban")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> banUser(@PathVariable Long id, @RequestBody BanBody body) {
+        String preset = body != null ? body.getBanPreset() : null;
+        Integer ch = body != null ? body.getCustomHours() : null;
+        userService.banUser(id, preset, ch, CurrentUser.id());
+        return R.ok(userService.toVo(userService.getById(id)));
+    }
+
+    /** 管理员：解除封禁 */
+    @PutMapping("/{id}/unban")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> unbanUser(@PathVariable Long id) {
+        userService.unbanUser(id);
         return R.ok(userService.toVo(userService.getById(id)));
     }
 
@@ -135,6 +163,22 @@ public class UserController {
         private String password;
         private String role;
         private Integer levelScore;
+        /** 自定义显示名（存库）；空串清除；null 表示不修改（仅更新接口） */
+        private String displayName;
+    }
+
+    @Data
+    public static class DisplayNameBody {
+        /** 自定义显示名；null 或空串表示清除 */
+        private String displayName;
+    }
+
+    @Data
+    public static class BanBody {
+        /** 1h | 1d | 1w | 1m | permanent | custom */
+        private String banPreset;
+        /** banPreset=custom 时有效，单位：小时 */
+        private Integer customHours;
     }
 
     @Data

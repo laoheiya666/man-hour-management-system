@@ -7,7 +7,9 @@ import com.alibaba.excel.write.style.HorizontalCellStyleStrategy;
 import com.alibaba.excel.write.metadata.style.WriteCellStyle;
 import com.alibaba.excel.write.metadata.style.WriteFont;
 import org.apache.poi.ss.usermodel.Cell;
+import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.CellStyle;
+import org.apache.poi.ss.usermodel.DataFormatter;
 import org.apache.poi.ss.usermodel.FillPatternType;
 import org.apache.poi.ss.usermodel.Font;
 import org.apache.poi.ss.usermodel.HorizontalAlignment;
@@ -33,6 +35,65 @@ import java.util.Map;
 public class WorkHourExcelExportService {
 
     private static final int SUMMARY_ROW_COUNT = 4;
+
+    /** Excel 列宽单位：约等于字符显示宽度系数（中文等宽字高约 2 个拉丁字符） */
+    private static final int COLUMN_WIDTH_UNIT = 380;
+
+    /** 单列最大宽度（POI 单位），约 60 个拉丁字符宽，避免过宽 */
+    private static final int MAX_COLUMN_WIDTH_UNITS = 60 * 256;
+
+    private static final DataFormatter DATA_FORMATTER = new DataFormatter();
+
+    /**
+     * 估算字符串在表格中的显示宽度（拉丁 1、CJK/全角约 2），用于列宽。
+     */
+    private static int displayWidthChars(String s) {
+        if (s == null || s.isEmpty()) {
+            return 0;
+        }
+        int w = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            // 常见 CJK、全角、部分符号按双倍宽估算
+            if (ch >= 0x1100
+                    || (ch >= 0x2E80 && ch <= 0x9FFF)
+                    || (ch >= 0xA960 && ch <= 0xA97F)
+                    || (ch >= 0xAC00 && ch <= 0xD7AF)
+                    || (ch >= 0xF900 && ch <= 0xFAFF)
+                    || (ch >= 0xFE10 && ch <= 0xFE19)
+                    || (ch >= 0xFE30 && ch <= 0xFE6F)
+                    || (ch >= 0xFF00 && ch <= 0xFF60)
+                    || (ch >= 0xFFE0 && ch <= 0xFFE6)) {
+                w += 2;
+            } else {
+                w += 1;
+            }
+        }
+        return w;
+    }
+
+    private static String cellString(Cell cell) {
+        if (cell == null) {
+            return "";
+        }
+        if (cell.getCellType() == CellType.STRING) {
+            return cell.getStringCellValue();
+        }
+        if (cell.getCellType() == CellType.NUMERIC) {
+            return DATA_FORMATTER.formatCellValue(cell);
+        }
+        if (cell.getCellType() == CellType.BOOLEAN) {
+            return cell.getBooleanCellValue() ? "TRUE" : "FALSE";
+        }
+        if (cell.getCellType() == CellType.FORMULA) {
+            try {
+                return DATA_FORMATTER.formatCellValue(cell);
+            } catch (Exception e) {
+                return cell.toString();
+            }
+        }
+        return "";
+    }
 
     /**
      * 完整导出列顺序：项目结算工时仅保留 projectSettlementWorkHours（与 projectLastCompletedWorkHours 同义合并）；
@@ -120,7 +181,7 @@ public class WorkHourExcelExportService {
         EasyExcel.write(baos)
                 .head(head)
                 .registerWriteHandler(styleStrategy)
-                .registerWriteHandler(new SimpleRowHeightStyleStrategy((short) 26, (short) 22))
+                .registerWriteHandler(new SimpleRowHeightStyleStrategy((short) 34, (short) 24))
                 .registerWriteHandler(new LongestMatchColumnWidthStyleStrategy())
                 .sheet("工时记录")
                 .doWrite(data);
@@ -129,6 +190,8 @@ public class WorkHourExcelExportService {
         if (summaryEnabled) {
             excelBytes = prependSummaryBlock(excelBytes, rows, keys);
         }
+        int detailHeaderRow = summaryEnabled ? SUMMARY_ROW_COUNT : 0;
+        excelBytes = finalizeSheetLayout(excelBytes, detailHeaderRow);
         os.write(excelBytes);
     }
 
@@ -178,37 +241,93 @@ public class WorkHourExcelExportService {
         return out;
     }
 
-    /** 明细表头行在插入汇总后的索引；按列 autoSize 并留出余量，避免表头与任务名称被裁切。 */
-    private static void widenColumnsForDetailTable(Sheet sheet, int headerRowIndex, int lastColumnIndex) {
-        for (int c = 0; c <= lastColumnIndex; c++) {
-            try {
-                sheet.autoSizeColumn(c);
-            } catch (Exception e) {
-                sheet.setColumnWidth(c, 4800);
-            }
-            int w = sheet.getColumnWidth(c);
-            int next = (int) Math.min(22_000, Math.max(3_800, w * 128 / 100 + 800));
-            sheet.setColumnWidth(c, next);
+    /**
+     * 统一调整列宽（中文显示宽度）、表头换行与数据行高度，避免遮挡；适用于有/无汇总块两种导出。
+     */
+    private static byte[] finalizeSheetLayout(byte[] rawExcel, int detailHeaderRowIndex) throws IOException {
+        try (ByteArrayInputStream in = new ByteArrayInputStream(rawExcel);
+                XSSFWorkbook wb = new XSSFWorkbook(in);
+                ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            Sheet sheet = wb.getSheetAt(0);
+            polishSheetColumns(wb, sheet, detailHeaderRowIndex);
+            wb.write(out);
+            return out.toByteArray();
         }
-        Row header = sheet.getRow(headerRowIndex);
-        if (header != null) {
-            for (int c = 0; c <= lastColumnIndex; c++) {
-                Cell hc = header.getCell(c);
-                if (hc == null) {
+    }
+
+    private static void polishSheetColumns(XSSFWorkbook wb, Sheet sheet, int detailHeaderRowIndex) {
+        int lastRow = sheet.getLastRowNum();
+        if (lastRow < detailHeaderRowIndex) {
+            return;
+        }
+        int lastCol = 0;
+        for (int r = detailHeaderRowIndex; r <= lastRow; r++) {
+            Row row = sheet.getRow(r);
+            if (row != null && row.getLastCellNum() > 0) {
+                lastCol = Math.max(lastCol, row.getLastCellNum() - 1);
+            }
+        }
+        if (lastCol < 0) {
+            return;
+        }
+        for (int c = 0; c <= lastCol; c++) {
+            int maxDisp = 1;
+            for (int r = detailHeaderRowIndex; r <= lastRow; r++) {
+                Row row = sheet.getRow(r);
+                if (row == null) {
                     continue;
                 }
-                String t = null;
-                try {
-                    t = hc.getStringCellValue();
-                } catch (Exception ignored) {
-                    /* numeric etc. */
+                String s = cellString(row.getCell(c));
+                maxDisp = Math.max(maxDisp, displayWidthChars(s));
+            }
+            try {
+                sheet.autoSizeColumn(c);
+            } catch (Exception ignored) {
+                sheet.setColumnWidth(c, 4800);
+            }
+            int autoW = sheet.getColumnWidth(c);
+            int byText = (maxDisp + 4) * COLUMN_WIDTH_UNIT;
+            int widthUnits = Math.min(MAX_COLUMN_WIDTH_UNITS, Math.max(12 * 256, Math.max(autoW * 135 / 100, byText)));
+            sheet.setColumnWidth(c, widthUnits);
+        }
+        Row headerRow = sheet.getRow(detailHeaderRowIndex);
+        if (headerRow != null) {
+            headerRow.setHeightInPoints(Math.max(headerRow.getHeightInPoints(), 40f));
+            for (int c = 0; c <= lastCol; c++) {
+                Cell cell = headerRow.getCell(c);
+                if (cell == null) {
+                    continue;
                 }
-                if (t != null && !t.isBlank()) {
-                    int byTitle = (t.length() + 3) * 340;
-                    int cur = sheet.getColumnWidth(c);
-                    sheet.setColumnWidth(c, Math.min(22_000, Math.max(cur, byTitle)));
+                CellStyle st = wb.createCellStyle();
+                st.cloneStyleFrom(cell.getCellStyle());
+                st.setWrapText(true);
+                st.setVerticalAlignment(VerticalAlignment.CENTER);
+                st.setAlignment(HorizontalAlignment.CENTER);
+                cell.setCellStyle(st);
+            }
+        }
+        for (int r = detailHeaderRowIndex + 1; r <= lastRow; r++) {
+            Row row = sheet.getRow(r);
+            if (row == null) {
+                continue;
+            }
+            float minH = 24f;
+            for (int c = 0; c <= lastCol; c++) {
+                Cell cell = row.getCell(c);
+                if (cell == null) {
+                    continue;
+                }
+                String s = cellString(cell);
+                CellStyle st = wb.createCellStyle();
+                st.cloneStyleFrom(cell.getCellStyle());
+                st.setWrapText(true);
+                st.setVerticalAlignment(VerticalAlignment.TOP);
+                cell.setCellStyle(st);
+                if (displayWidthChars(s) >= 24) {
+                    minH = 40f;
                 }
             }
+            row.setHeightInPoints(Math.max(row.getHeightInPoints(), minH));
         }
     }
 
@@ -297,8 +416,6 @@ public class WorkHourExcelExportService {
                             + "汇总仅供参考，请以明细为准。");
             c30.setCellStyle(noteStyle);
             sheet.addMergedRegion(new CellRangeAddress(3, 3, 0, mergeLastCol));
-
-            widenColumnsForDetailTable(sheet, SUMMARY_ROW_COUNT, mergeLastCol);
 
             wb.write(out);
             return out.toByteArray();
@@ -390,11 +507,12 @@ public class WorkHourExcelExportService {
         hf.setBold(true);
         hf.setFontHeightInPoints((short) 12);
         head.setWriteFont(hf);
-        head.setWrapped(false);
+        head.setWrapped(true);
 
         WriteCellStyle content = new WriteCellStyle();
-        content.setVerticalAlignment(VerticalAlignment.CENTER);
+        content.setVerticalAlignment(VerticalAlignment.TOP);
         content.setHorizontalAlignment(HorizontalAlignment.LEFT);
+        content.setWrapped(true);
         WriteFont cf = new WriteFont();
         cf.setFontHeightInPoints((short) 11);
         content.setWriteFont(cf);

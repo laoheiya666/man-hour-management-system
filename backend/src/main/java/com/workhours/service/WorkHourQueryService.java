@@ -452,11 +452,15 @@ public class WorkHourQueryService {
 
         if (assigneeKeyword != null && !assigneeKeyword.isBlank()) {
 
-            List<User> us = userMapper.selectList(
-
-                    new LambdaQueryWrapper<User>().like(User::getUsername, assigneeKeyword.trim())
-
-            );
+            String kw = assigneeKeyword.trim();
+            List<User> us =
+                    userMapper.selectList(
+                            new LambdaQueryWrapper<User>()
+                                    .and(
+                                            w ->
+                                                    w.like(User::getUsername, kw)
+                                                            .or()
+                                                            .like(User::getDisplayName, kw)));
 
             Set<Long> uids = us.stream().map(User::getId).collect(Collectors.toSet());
 
@@ -862,7 +866,7 @@ public class WorkHourQueryService {
 
         User u = userMap.get(wl.getUserId());
 
-        String uname = u != null ? u.getUsername() : null;
+        String uname = u != null ? u.effectiveDisplayName() : null;
 
         m.put("username", uname);
 

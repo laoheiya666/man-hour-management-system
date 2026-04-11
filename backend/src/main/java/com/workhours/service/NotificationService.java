@@ -6,6 +6,7 @@ import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.workhours.constant.Roles;
 import com.workhours.entity.Notification;
 import com.workhours.entity.User;
+import com.workhours.entity.WorkHourAdjustment;
 import com.workhours.mapper.NotificationMapper;
 import com.workhours.mapper.UserMapper;
 import com.workhours.ws.WsSessionManager;
@@ -135,6 +136,43 @@ public class NotificationService {
         }
     }
 
+    /** 仅推送通知铃铛刷新（不插入记录），用于撤回协商后让对端未读数立即更新。 */
+    public void publishNotificationBellRefresh(Long userId) {
+        if (userId == null) {
+            return;
+        }
+        String payload = "{\"type\":\"notification\"}";
+        if (redisTemplate != null) {
+            redisTemplate.convertAndSend("wh:notify", String.valueOf(userId));
+        } else {
+            wsSessionManager.sendToUser(userId, payload);
+        }
+    }
+
+    /**
+     * 工时协商发起方撤回：删除此前发给对端的「待处理」通知（员工 WH_ADJUST / 各管理员 WH_ADJUST_REQUEST），并推送铃铛刷新。
+     */
+    @Transactional
+    public void revokeWorkHourNegotiationPendingNotifications(WorkHourAdjustment a) {
+        if (a == null || a.getId() == null) {
+            return;
+        }
+        Long refId = a.getId();
+        if ("ADMIN".equals(a.getInitiator())) {
+            deleteByRefIdAndType(refId, "WH_ADJUST");
+            publishNotificationBellRefresh(a.getUserId());
+        } else if ("EMPLOYEE".equals(a.getInitiator())) {
+            deleteByRefIdAndType(refId, "WH_ADJUST_REQUEST");
+            List<User> admins =
+                    userMapper.selectList(new LambdaQueryWrapper<User>().eq(User::getRole, Roles.ADMIN));
+            for (User u : admins) {
+                publishNotificationBellRefresh(u.getId());
+                publishMyTasksStale(u.getId());
+            }
+        }
+        publishMyTasksStale(a.getUserId());
+    }
+
     /**
      * 推送 WebSocket：接收方若在「我的任务」页应重新拉取列表（与通知铃铛并列的独立消息，避免刷屏式的全量通知刷新假设）。
      */
@@ -168,13 +206,6 @@ public class NotificationService {
         for (User u : users) {
             publishMandatoryRecheck(u.getId());
         }
-    }
-
-    public long unreadCount(Long userId) {
-        return notificationMapper.selectCount(
-                new LambdaQueryWrapper<Notification>()
-                        .eq(Notification::getUserId, userId)
-                        .eq(Notification::getReadFlag, false));
     }
 
     public Page<Notification> page(Long userId, int page, int size, Boolean read, String keyword,

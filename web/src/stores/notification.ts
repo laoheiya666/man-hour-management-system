@@ -11,9 +11,16 @@ export const useNotificationStore = defineStore('notification', () => {
   async function refreshUnreadCount() {
     loading.value = true
     try {
-      unreadCount.value = await notificationsApi.getUnreadCount()
+      /* 与通知中心 Tab 角标同源（按任务/论坛/其它分类后的合计），避免与 /unread-count 不一致时铃铛不显示 */
+      const byTab = await notificationsApi.getUnreadCountsByTab()
+      unreadCount.value =
+        (byTab.task ?? 0) + (byTab.forum ?? 0) + (byTab.other ?? 0)
     } catch {
-      unreadCount.value = unreadCount.value
+      try {
+        unreadCount.value = await notificationsApi.getUnreadCount()
+      } catch {
+        /* 保持原值 */
+      }
     } finally {
       loading.value = false
     }

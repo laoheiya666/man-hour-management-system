@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { QuillEditor } from '@vueup/vue-quill'
 import '@vueup/vue-quill/dist/vue-quill.snow.css'
 import { ElMessage } from 'element-plus'
@@ -68,6 +69,7 @@ async function load() {
 }
 
 onMounted(load)
+useListAutoRefresh(load, 22000)
 
 let listKeywordDebounce: ReturnType<typeof setTimeout> | null = null
 watch(listKeyword, () => {
@@ -345,7 +347,8 @@ async function fetchReaders() {
           <template #default="{ $index }">{{ adminListRowSeq(readerPage.current, readerPage.size, $index) }}</template>
         </el-table-column>
         <el-table-column prop="userId" label="用户ID" width="88" />
-        <el-table-column prop="username" label="用户名" width="120" />
+        <el-table-column prop="displayName" label="显示名" min-width="120" show-overflow-tooltip />
+        <el-table-column prop="username" label="登录名" width="120" show-overflow-tooltip />
         <el-table-column prop="viewCount" label="浏览次数" width="96" />
         <el-table-column prop="confirmedAt" label="确认时间" min-width="160" />
         <el-table-column prop="lastViewAt" label="最后浏览" min-width="160" />

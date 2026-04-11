@@ -118,6 +118,10 @@ export async function listTasks(params: {
   activeOnly?: boolean
   /** 为 true 时仅返回可发起/申请工时协商的任务（排除已取消、已过期即可） */
   negotiationPick?: boolean
+  /** 创建时间起（含当日），yyyy-MM-dd */
+  createdFrom?: string
+  /** 创建时间止（含当日），yyyy-MM-dd */
+  createdTo?: string
   /** status | title | id | createdAt | stdWorkHour | projectId | projectTitle */
   sortBy?: string
   sortOrder?: 'asc' | 'desc'

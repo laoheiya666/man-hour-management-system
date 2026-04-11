@@ -12,3 +12,7 @@ export async function respondAdjustment(id, confirm, rejectReason, rejectReasonH
     rejectReasonHtml: rejectReasonHtml || undefined,
   })
 }
+
+export async function withdrawAdjustment(id) {
+  return post(`/api/work-hour-adjustments/${id}/withdraw`, {})
+}

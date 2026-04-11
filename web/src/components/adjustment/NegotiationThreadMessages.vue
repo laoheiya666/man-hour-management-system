@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { NegotiationThreadItem } from '@/api/workHourAdjustments'
-import { resolveFileUrl } from '@/utils/fileUrl'
+import PreviewAvatar from '@/components/common/PreviewAvatar.vue'
 
 defineProps<{
   items: NegotiationThreadItem[]
@@ -9,11 +9,6 @@ defineProps<{
 function fmtAt(at?: string | null) {
   if (!at) return '—'
   return String(at).replace('T', ' ').slice(0, 19)
-}
-
-function avatarSrc(u?: string | null) {
-  const s = u?.trim()
-  return s ? resolveFileUrl(s) || undefined : undefined
 }
 </script>
 
@@ -24,9 +19,12 @@ function avatarSrc(u?: string | null) {
       :key="idx"
       class="flex gap-3 rounded-lg border border-slate-100 bg-slate-50/60 p-3"
     >
-      <el-avatar :size="40" :src="avatarSrc(item.userAvatar)" class="shrink-0 !bg-slate-200">
-        {{ (item.userName || '?').slice(0, 1) }}
-      </el-avatar>
+      <PreviewAvatar
+        :size="40"
+        :src="item.userAvatar"
+        :fallback-text="item.userName || '?'"
+        class="shrink-0"
+      />
       <div class="min-w-0 flex-1">
         <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span class="font-medium text-slate-800 text-sm">{{ item.userName || '用户' }}</span>

@@ -7,6 +7,8 @@ import com.workhours.entity.Project;
 import com.workhours.entity.Task;
 import com.workhours.entity.User;
 import com.workhours.entity.WorkLog;
+import com.workhours.common.BusinessException;
+import com.workhours.config.AppInitProperties;
 import com.workhours.mapper.ProjectMapper;
 import com.workhours.mapper.TaskMapper;
 import com.workhours.mapper.UserMapper;
@@ -35,6 +37,7 @@ public class MockDataSeedService {
     public static final String MOCK_PROJECT_TITLE_PREFIX = "【模拟】项目";
     public static final String MOCK_USER_PREFIX = "mock_u";
 
+    private final AppInitProperties appInitProperties;
     private final UserMapper userMapper;
     private final ProjectMapper projectMapper;
     private final TaskMapper taskMapper;
@@ -50,6 +53,9 @@ public class MockDataSeedService {
 
     @Transactional
     public void seedIfNeeded() {
+        if (appInitProperties.isDeployMode()) {
+            throw new BusinessException("当前为部署模式（app.init.run-mode=deploy），不允许写入模拟测试数据。");
+        }
         if (mockProjectsAlreadySeeded()) {
             log.info("模拟数据已存在（{} 前缀项目 ≥100），跳过 MockDataSeed。", MOCK_PROJECT_TITLE_PREFIX);
             return;

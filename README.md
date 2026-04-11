@@ -118,3 +118,6 @@ docker compose up -d
 
 - 项目页面：条件变更后自动查询（关键字防抖约 0.4s）；列表展示创建时间、修改时间（`projects.updated_at`，库迁移自动补列）。
 
+
+服务器里后端启动命令：/www/server/java/jdk-17.0.8/bin/java -Xms256M -Xmx1024M -jar /www/wwwroot/workhours/api/workhours-backend-1.0.0.jar --spring.profiles.active=prod
+服务器里启动注意要加上参数：--spring.profiles.active=prod

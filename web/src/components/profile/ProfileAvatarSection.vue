@@ -5,22 +5,15 @@ import { Camera } from '@element-plus/icons-vue'
 import type { UploadRequestOptions } from 'element-plus'
 import { uploadFile } from '@/api/files'
 import * as usersApi from '@/api/users'
-import { resolveFileUrl } from '@/utils/fileUrl'
 import { useAuthStore } from '@/stores/auth'
+import PreviewAvatar from '@/components/common/PreviewAvatar.vue'
 
 const auth = useAuthStore()
 const uploading = ref(false)
 
-function avatarDisplayUrl(): string {
-  const a = auth.user?.avatar
-  if (!a) return ''
-  return resolveFileUrl(a)
-}
-
-const avatarSrc = computed(() => {
-  const s = avatarDisplayUrl()
-  return s || undefined
-})
+const avatarFallback = computed(
+  () => auth.user?.displayName || auth.user?.username || 'U',
+)
 
 async function onHttpRequest(opt: UploadRequestOptions) {
   const raw = opt.file as File
@@ -52,9 +45,7 @@ async function onHttpRequest(opt: UploadRequestOptions) {
 
 <template>
   <div class="flex flex-wrap items-center gap-4">
-    <el-avatar :size="72" :src="avatarSrc">
-      {{ auth.user?.username?.[0] || 'U' }}
-    </el-avatar>
+    <PreviewAvatar :size="72" :src="auth.user?.avatar" :fallback-text="avatarFallback" :previewable="true" />
     <div class="flex flex-col gap-1">
       <el-upload
         :show-file-list="false"

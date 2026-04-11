@@ -30,7 +30,9 @@ public class NotificationController {
 
     @GetMapping("/unread-count")
     public R<Map<String, Long>> unreadCount() {
-        long c = notificationService.unreadCount(CurrentUser.id());
+        /* 与 unread-by-tab 分类合计一致，避免与通知列表 Tab 角标不同步 */
+        Map<String, Long> m = notificationService.unreadCountsByTab(CurrentUser.id(), isAdminConsole());
+        long c = m.getOrDefault("task", 0L) + m.getOrDefault("forum", 0L) + m.getOrDefault("other", 0L);
         return R.ok(Map.of("count", c));
     }
 

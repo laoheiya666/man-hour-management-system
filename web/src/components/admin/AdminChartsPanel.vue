@@ -41,6 +41,13 @@ function fmtNum(v: unknown): string {
   return Number.isFinite(n) ? String(n) : '—'
 }
 
+/** 大屏「指定员工」下拉：展示显示名（与后台用户列表一致），无自定义名时回落登录名 */
+function employeeSelectLabel(u: User): string {
+  const dn = u.displayName != null ? String(u.displayName).trim() : ''
+  const name = dn || u.username
+  return `${name} (#${u.id})`
+}
+
 /** 与上方「任务结构」卡片同一套字段；null 表示当前视角尚无数据（如未选员工） */
 function taskMetricsFromBench(b: WorkbenchStatsPayload | null) {
   if (!b) return null
@@ -461,13 +468,13 @@ onUnmounted(() => {
             v-model="selectedEmployeeId"
             filterable
             clearable
-            placeholder="选择员工用户"
+            placeholder="请选择员工 / 用户"
             class="!w-56"
           >
             <el-option
               v-for="u in employeeOptions"
               :key="u.id"
-              :label="`${u.username} (#${u.id})`"
+              :label="employeeSelectLabel(u)"
               :value="u.id"
             />
           </el-select>

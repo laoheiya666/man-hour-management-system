@@ -233,10 +233,16 @@ public class ForumController {
         if (c == null || !postId.equals(c.getPostId())) {
             return R.fail("评论不存在");
         }
+        Post post = postMapper.selectById(postId);
+        if (post == null) {
+            return R.fail("帖子不存在");
+        }
         Long uid = CurrentUser.id();
         User me = userMapper.selectById(uid);
         boolean admin = me != null && Roles.ADMIN.equals(me.getRole());
-        if (!admin && (c.getUserId() == null || !c.getUserId().equals(uid))) {
+        boolean commentAuthor = c.getUserId() != null && c.getUserId().equals(uid);
+        boolean postAuthor = post.getUserId() != null && post.getUserId().equals(uid);
+        if (!admin && !commentAuthor && !postAuthor) {
             return R.fail("无权删除");
         }
         deleteCommentSubtree(postId, commentId);
@@ -433,7 +439,7 @@ public class ForumController {
             return Map.of();
         }
         List<User> users = userMapper.selectList(new LambdaQueryWrapper<User>().in(User::getId, userIds));
-        return users.stream().collect(Collectors.toMap(User::getId, User::getUsername, (a, b) -> a));
+        return users.stream().collect(Collectors.toMap(User::getId, User::effectiveDisplayName, (a, b) -> a));
     }
 
     private Map<String, Object> postVo(Post p) {
@@ -451,7 +457,7 @@ public class ForumController {
                 m.put("authorName", authorNames.get(p.getUserId()));
             } else {
                 User u = userMapper.selectById(p.getUserId());
-                m.put("authorName", u != null ? u.getUsername() : null);
+                m.put("authorName", u != null ? u.effectiveDisplayName() : null);
             }
         } else {
             m.put("authorName", null);
@@ -512,7 +518,7 @@ public class ForumController {
         m.put("content", c.getContent());
         m.put("createdAt", c.getCreatedAt());
         User u = c.getUserId() != null ? userMap.get(c.getUserId()) : null;
-        m.put("authorName", u != null ? u.getUsername() : null);
+        m.put("authorName", u != null ? u.effectiveDisplayName() : null);
         m.put("levelLabel", u != null ? levelTierService.labelForUserScore(u.getLevelScore()) : null);
         m.put("authorAvatar", u != null ? resolveAvatarPublicUrl(u) : null);
         return m;

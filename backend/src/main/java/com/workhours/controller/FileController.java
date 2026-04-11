@@ -9,6 +9,7 @@ import com.workhours.service.FileStorageService;
 import com.workhours.service.MinioStorageService;
 import com.workhours.util.CurrentUser;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpHeaders;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -25,6 +26,7 @@ import java.io.InputStream;
 import java.math.BigInteger;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
@@ -32,6 +34,7 @@ import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
 
+@Slf4j
 @RestController
 @RequestMapping("/api/files")
 @RequiredArgsConstructor
@@ -57,6 +60,13 @@ public class FileController {
             String hash = md5HexOfFile(temp);
 
             FileStorageDedup exist = fileStorageDedupMapper.selectById(hash);
+            if (exist != null && exist.getObjectKey() != null
+                    && !fileStorageService.storageObjectExists(exist.getObjectKey())) {
+                log.warn("文件去重记录存在但存储中已无对象，将删除陈旧记录并重新上传: hash={} objectKey={}",
+                        hash, exist.getObjectKey());
+                fileStorageDedupMapper.deleteById(hash);
+                exist = null;
+            }
             String objectKey;
             if (exist != null) {
                 objectKey = exist.getObjectKey();
@@ -78,7 +88,19 @@ public class FileController {
                     if (minio == null) {
                         throw new BusinessException("对象存储未就绪，无法上传");
                     }
-                    minio.putObjectFromFile(objectKey, temp, ct);
+                    try {
+                        minio.putObjectFromFile(objectKey, temp, ct);
+                    } catch (Exception ex) {
+                        String m = ex.getMessage() != null ? ex.getMessage() : "";
+                        if (m.contains("Failed to connect")
+                                || m.contains("Connection refused")
+                                || m.contains("ConnectException")) {
+                            throw new BusinessException(
+                                    "无法连接 MinIO，请确认：1）MinIO 已启动；2）app.minio.endpoint 为服务端本机地址（生产推荐 http://127.0.0.1:9000，不要用局域网 IP）；"
+                                            + "3）浏览器访问走 Nginx 的 /api/ 代理，无需桶策略对公网开放读。");
+                        }
+                        throw ex;
+                    }
                 }
                 FileStorageDedup d = new FileStorageDedup();
                 d.setFileHash(hash);
@@ -160,13 +182,13 @@ public class FileController {
         }
         String safeSuggested = sanitizeDownloadFileName(downloadName);
         boolean asAttachment = "1".equals(dl) || "true".equalsIgnoreCase(dl);
-        boolean minioMustProxy = asAttachment || (safeSuggested != null && !safeSuggested.isBlank());
 
         FileStorageDedup meta = fileStorageDedupMapper.selectOne(
                 new LambdaQueryWrapper<FileStorageDedup>().eq(FileStorageDedup::getObjectKey, objectKey));
-        String ct = meta != null && meta.getContentType() != null && !meta.getContentType().isBlank()
-                ? meta.getContentType()
-                : "application/octet-stream";
+        String metaCt = meta != null && meta.getContentType() != null && !meta.getContentType().isBlank()
+                ? meta.getContentType().trim()
+                : "";
+        String ct = effectiveContentType(objectKey, metaCt);
 
         String displayBase = (safeSuggested != null && !safeSuggested.isBlank())
                 ? safeSuggested
@@ -181,16 +203,39 @@ public class FileController {
                 response.sendError(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
                 return;
             }
-            if (minioMustProxy) {
-                response.setContentType(ct);
-                response.setHeader(HttpHeaders.CONTENT_DISPOSITION, dispositionHeader);
-                long size = minio.statObject(objectKey).size();
-                response.setContentLengthLong(size);
+            long fileLen;
+            try {
+                fileLen = minio.statObject(objectKey).size();
+            } catch (Exception ex) {
+                if (isMinioObjectMissing(ex)) {
+                    throw new BusinessException(
+                            "文件在对象存储中不存在（可能桶被清空但数据库仍有去重记录）。请重新上传一次该文件，系统将自动补传。");
+                }
+                throw ex;
+            }
+            response.setContentType(ct);
+            response.setHeader(HttpHeaders.ACCEPT_RANGES, "bytes");
+            response.setHeader(HttpHeaders.CONTENT_DISPOSITION, dispositionHeader);
+            String range = normalizeRangeHeader(request.getHeader(HttpHeaders.RANGE));
+            if (range == null || range.isBlank() || !range.startsWith("bytes=")) {
                 response.setStatus(HttpServletResponse.SC_OK);
+                response.setContentLengthLong(fileLen);
                 minio.streamObjectToOutputStream(objectKey, response.getOutputStream());
                 return;
             }
-            response.sendRedirect(minio.publicUrl(objectKey));
+            try {
+                long[] se = parseSingleByteRange(range, fileLen);
+                long start = se[0];
+                long end = se[1];
+                long contentLen = end - start + 1;
+                response.setStatus(HttpServletResponse.SC_PARTIAL_CONTENT);
+                response.setHeader(HttpHeaders.CONTENT_RANGE, "bytes " + start + "-" + end + "/" + fileLen);
+                response.setContentLengthLong(contentLen);
+                minio.streamObjectRangeToOutputStream(objectKey, start, contentLen, response.getOutputStream());
+            } catch (IllegalArgumentException ex) {
+                response.setHeader(HttpHeaders.CONTENT_RANGE, "bytes */" + fileLen);
+                response.sendError(HttpServletResponse.SC_REQUESTED_RANGE_NOT_SATISFIABLE);
+            }
             return;
         }
 
@@ -199,7 +244,7 @@ public class FileController {
         response.setHeader(HttpHeaders.CONTENT_DISPOSITION, dispositionHeader);
 
         long fileLen = fileStorageService.localFileSize(objectKey);
-        String range = request.getHeader(HttpHeaders.RANGE);
+        String range = normalizeRangeHeader(request.getHeader(HttpHeaders.RANGE));
         if (range == null || range.isBlank() || !range.startsWith("bytes=")) {
             response.setStatus(HttpServletResponse.SC_OK);
             response.setContentLengthLong(fileLen);
@@ -219,6 +264,59 @@ public class FileController {
             response.setHeader(HttpHeaders.CONTENT_RANGE, "bytes */" + fileLen);
             response.sendError(HttpServletResponse.SC_REQUESTED_RANGE_NOT_SATISFIABLE);
         }
+    }
+
+    /**
+     * 上传时 Multipart 常给出 {@code application/octet-stream}，浏览器对 {@code video} 用不明确 MIME 时可能无法解码。
+     * 在元数据缺失或为通用流类型时按扩展名补全。
+     */
+    private static String effectiveContentType(String objectKey, String metaContentType) {
+        if (metaContentType != null && !metaContentType.isBlank()
+                && !"application/octet-stream".equalsIgnoreCase(metaContentType)) {
+            return metaContentType;
+        }
+        int dot = objectKey.lastIndexOf('.');
+        if (dot < 0 || dot >= objectKey.length() - 1) {
+            return metaContentType != null && !metaContentType.isBlank()
+                    ? metaContentType
+                    : "application/octet-stream";
+        }
+        String ext = objectKey.substring(dot + 1).toLowerCase(Locale.ROOT);
+        return switch (ext) {
+            case "mp4", "m4v" -> "video/mp4";
+            case "webm" -> "video/webm";
+            case "ogg", "ogv" -> "video/ogg";
+            case "mov" -> "video/quicktime";
+            case "png" -> "image/png";
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "gif" -> "image/gif";
+            case "webp" -> "image/webp";
+            case "svg" -> "image/svg+xml";
+            case "pdf" -> "application/pdf";
+            case "mp3" -> "audio/mpeg";
+            case "wav" -> "audio/wav";
+            default -> metaContentType != null && !metaContentType.isBlank()
+                    ? metaContentType
+                    : "application/octet-stream";
+        };
+    }
+
+    /**
+     * 仅实现单段 Range；若客户端发送多段（含逗号），改走整文件 200，避免解析错误导致播放失败。
+     */
+    private static String normalizeRangeHeader(String range) {
+        if (range == null || range.isBlank()) {
+            return range;
+        }
+        if (range.indexOf(',') >= 0) {
+            return null;
+        }
+        return range;
+    }
+
+    private static boolean isMinioObjectMissing(Throwable ex) {
+        String m = ex.getMessage() != null ? ex.getMessage() : "";
+        return m.contains("does not exist") || m.contains("NoSuchKey") || m.contains("Not Found");
     }
 
     /** 仅保留安全的展示用文件名片段（路径去除、控制字符剔除）。 */
@@ -294,10 +392,6 @@ public class FileController {
      * 本地存储：只返回相对路径，避免经反向代理/跨机访问时把 Host 拼成 127.0.0.1 导致其它设备无法加载附件。
      */
     private String buildPublicUrl(String objectKey) {
-        if (!fileStorageService.isLocal()) {
-            MinioStorageService minio = minioStorageProvider.getIfAvailable();
-            return minio != null ? minio.publicUrl(objectKey) : "";
-        }
-        return "/api/files/public?k=" + URLEncoder.encode(objectKey, StandardCharsets.UTF_8);
+        return fileStorageService.publicUrl(objectKey);
     }
 }

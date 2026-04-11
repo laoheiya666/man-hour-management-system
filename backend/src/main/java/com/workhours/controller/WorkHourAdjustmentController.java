@@ -36,7 +36,7 @@ public class WorkHourAdjustmentController {
                         body.getReason(),
                         body.getReasonHtml(),
                         body.getAttachmentsJson());
-        return R.ok(workHourAdjustmentService.toApiVo(a));
+        return R.ok(workHourAdjustmentService.toApiVo(a, CurrentUser.id()));
     }
 
     @PostMapping("/employee-request")
@@ -48,7 +48,7 @@ public class WorkHourAdjustmentController {
                         body.getReason(),
                         body.getReasonHtml(),
                         body.getAttachmentsJson());
-        return R.ok(workHourAdjustmentService.toApiVo(a));
+        return R.ok(workHourAdjustmentService.toApiVo(a, CurrentUser.id()));
     }
 
     @PostMapping("/{id}/admin-review")
@@ -60,7 +60,7 @@ public class WorkHourAdjustmentController {
                         body.isApprove(),
                         body.getDeclineReason(),
                         body.getDeclineReasonHtml());
-        return R.ok(workHourAdjustmentService.toApiVo(a));
+        return R.ok(workHourAdjustmentService.toApiVo(a, CurrentUser.id()));
     }
 
     @GetMapping("/my-requests")
@@ -73,7 +73,7 @@ public class WorkHourAdjustmentController {
         res.put(
                 "records",
                 p.getRecords().stream()
-                        .map(workHourAdjustmentService::toApiVo)
+                        .map((x) -> workHourAdjustmentService.toApiVo(x, CurrentUser.id()))
                         .collect(Collectors.toList()));
         res.put("total", p.getTotal());
         res.put("content", res.get("records"));
@@ -90,7 +90,7 @@ public class WorkHourAdjustmentController {
         res.put(
                 "records",
                 p.getRecords().stream()
-                        .map(workHourAdjustmentService::toApiVo)
+                        .map((x) -> workHourAdjustmentService.toApiVo(x, CurrentUser.id()))
                         .collect(Collectors.toList()));
         res.put("total", p.getTotal());
         res.put("content", res.get("records"));
@@ -102,7 +102,7 @@ public class WorkHourAdjustmentController {
         User viewer = userMapper.selectById(CurrentUser.id());
         boolean admin = viewer != null && Roles.ADMIN.equals(viewer.getRole());
         WorkHourAdjustment a = workHourAdjustmentService.getVisible(id, CurrentUser.id(), admin);
-        return R.ok(workHourAdjustmentService.toApiVo(a));
+        return R.ok(workHourAdjustmentService.toApiVo(a, CurrentUser.id()));
     }
 
     @PostMapping("/{id}/respond")
@@ -113,7 +113,13 @@ public class WorkHourAdjustmentController {
                         body.isConfirm(),
                         body.getRejectReason(),
                         body.getRejectReasonHtml());
-        return R.ok(workHourAdjustmentService.toApiVo(a));
+        return R.ok(workHourAdjustmentService.toApiVo(a, CurrentUser.id()));
+    }
+
+    @PostMapping("/{id}/withdraw")
+    public R<Map<String, Object>> withdraw(@PathVariable Long id) {
+        WorkHourAdjustment a = workHourAdjustmentService.withdraw(id);
+        return R.ok(workHourAdjustmentService.toApiVo(a, CurrentUser.id()));
     }
 
     @GetMapping
@@ -131,7 +137,7 @@ public class WorkHourAdjustmentController {
         res.put(
                 "records",
                 p.getRecords().stream()
-                        .map(workHourAdjustmentService::toApiVo)
+                        .map((x) -> workHourAdjustmentService.toApiVo(x, CurrentUser.id()))
                         .collect(Collectors.toList()));
         res.put("total", p.getTotal());
         res.put("content", res.get("records"));

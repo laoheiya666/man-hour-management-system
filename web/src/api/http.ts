@@ -3,6 +3,7 @@ import router from '@/router'
 import { getToken, setToken } from '@/utils/token'
 import { triggerUnauthorized } from '@/utils/authEvents'
 import { getApiBase } from '@/utils/apiBase'
+import { useAuthStore } from '@/stores/auth'
 
 const baseURL = getApiBase()
 
@@ -26,6 +27,10 @@ http.interceptors.request.use((config: InternalAxiosRequestConfig) => {
       delete (h as unknown as Record<string, string>)['Content-Type']
       delete (h as unknown as Record<string, string>)['content-type']
     }
+    // 未单独指定时避免继承全局 30s，大文件 multipart 会先被客户端掐断
+    if (config.timeout === undefined) {
+      config.timeout = 0
+    }
   }
   return config
 })
@@ -43,6 +48,18 @@ http.interceptors.response.use(
   },
   (err) => {
     const status = err?.response?.status
+    const data = err?.response?.data as { code?: number; message?: string } | undefined
+    if (status === 403 && data?.code === 403 && typeof data.message === 'string' && data.message.includes('封禁')) {
+      setToken(null)
+      try {
+        useAuthStore().clearSession()
+      } catch {
+        /* Pinia 未就绪时忽略 */
+      }
+      const msg = encodeURIComponent(data.message.slice(0, 300))
+      router.replace({ path: '/login', query: { banned: '1', reason: msg } })
+      return Promise.reject(err)
+    }
     if (status === 401) {
       setToken(null)
       triggerUnauthorized()

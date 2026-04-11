@@ -6,7 +6,10 @@ export interface User {
   role: string
   /** 头像地址（相对或绝对 URL） */
   avatar?: string | null
+  /** 各处展示用（未设置自定义名时为登录名） */
   displayName?: string
+  /** 用户自定义显示名，未设置时为 null */
+  customDisplayName?: string | null
   email?: string
   department?: string
   levelScore?: number
@@ -21,6 +24,10 @@ export interface User {
   workHourExportSummary?: boolean | null
   /** 任务列表「仅看在办」偏好（员工我的任务 / 管理员任务管理，服务端持久化） */
   taskListActiveOnly?: boolean
+  /** 封禁截止时间；null 未封禁 */
+  bannedUntil?: string | null
+  /** 当前是否在封禁期内 */
+  banned?: boolean
 }
 
 export async function getMe() {
@@ -46,6 +53,12 @@ export async function updateMyAvatar(avatarUrl: string) {
 
 export async function updateMyPassword(body: { currentPassword: string; newPassword: string }) {
   const { data } = await http.put<User>('/api/users/me/password', body)
+  return data
+}
+
+/** 个人修改显示名；空串表示清除自定义名，界面回落为登录名 */
+export async function updateMyDisplayName(displayName: string) {
+  const { data } = await http.put<User>('/api/users/me/display-name', { displayName })
   return data
 }
 
@@ -88,6 +101,21 @@ export async function updateUser(id: number, body: Partial<User> & { password?: 
 /** 管理员：更新指定用户头像 */
 export async function updateUserAvatar(id: number, avatarUrl: string) {
   const { data } = await http.put<User>(`/api/users/${id}/avatar`, { avatarUrl })
+  return data
+}
+
+export type BanPreset = '1h' | '1d' | '1w' | '1m' | 'permanent' | 'custom'
+
+export async function banUser(id: number, banPreset: BanPreset, customHours?: number) {
+  const { data } = await http.put<User>(`/api/users/${id}/ban`, {
+    banPreset,
+    customHours: banPreset === 'custom' ? customHours : undefined,
+  })
+  return data
+}
+
+export async function unbanUser(id: number) {
+  const { data } = await http.put<User>(`/api/users/${id}/unban`, {})
   return data
 }
 

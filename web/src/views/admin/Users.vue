@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Camera } from '@element-plus/icons-vue'
 import type { UploadRequestOptions } from 'element-plus'
 import * as usersApi from '@/api/users'
-import type { User } from '@/api/users'
+import type { BanPreset, User } from '@/api/users'
 import { uploadFile } from '@/api/files'
 import { normalizePage } from '@/utils/pageData'
+import { isElMessageBoxCancel } from '@/utils/elMessageBox'
 import { adminListRowSeq } from '@/utils/adminListSeq'
-import { resolveFileUrl } from '@/utils/fileUrl'
+import PreviewAvatar from '@/components/common/PreviewAvatar.vue'
+import { useAuthStore } from '@/stores/auth'
 
 const loading = ref(false)
 const rows = ref<User[]>([])
@@ -22,6 +25,8 @@ const dialogMode = ref<'create' | 'edit'>('create')
 const editingId = ref<number | null>(null)
 const form = reactive({
   username: '',
+  /** 自定义显示名（存库）；空表示清除 */
+  displayName: '',
   password: '',
   role: 'USER' as string,
   levelScore: 0,
@@ -30,12 +35,13 @@ const form = reactive({
 })
 const saving = ref(false)
 const avatarUploading = ref(false)
+const auth = useAuthStore()
 
-const editAvatarSrc = computed(() => {
-  const a = form.avatar?.trim()
-  if (!a) return undefined
-  return resolveFileUrl(a) || undefined
-})
+const banDialogVisible = ref(false)
+const banRow = ref<User | null>(null)
+const banPreset = ref<BanPreset>('1d')
+const customBanHours = ref(24)
+const banSubmitting = ref(false)
 
 async function load() {
   loading.value = true
@@ -59,6 +65,7 @@ async function load() {
 }
 
 onMounted(load)
+useListAutoRefresh(load, 20000)
 
 function onPageChange(p: number) {
   page.current = p
@@ -80,6 +87,7 @@ function openCreate() {
   dialogMode.value = 'create'
   editingId.value = null
   form.username = ''
+  form.displayName = ''
   form.password = '123456'
   form.role = 'USER'
   form.levelScore = 10
@@ -91,6 +99,7 @@ function openEdit(row: User) {
   dialogMode.value = 'edit'
   editingId.value = row.id
   form.username = row.username
+  form.displayName = row.customDisplayName ?? ''
   form.password = ''
   form.role = row.role
   form.levelScore = row.levelScore ?? 0
@@ -142,6 +151,7 @@ async function save() {
         password: form.password || '123456',
         role: form.role,
         levelScore: form.levelScore,
+        displayName: form.displayName.trim(),
       })
       ElMessage.success('已创建')
     } else if (editingId.value != null) {
@@ -149,6 +159,7 @@ async function save() {
         username: form.username.trim(),
         role: form.role,
         levelScore: form.levelScore,
+        displayName: form.displayName.trim(),
       }
       if (form.password.trim()) {
         body.password = form.password.trim()
@@ -170,14 +181,71 @@ function fmtDateTime(s?: string | null) {
   return String(s).replace('T', ' ').replace(/\.\d+$/, '').trim()
 }
 
+function isSelf(row: User) {
+  return auth.user?.id != null && row.id === auth.user.id
+}
+
+function openBanDialog(row: User) {
+  if (isSelf(row)) {
+    ElMessage.warning('不能封禁当前登录账号')
+    return
+  }
+  banRow.value = row
+  banPreset.value = '1d'
+  customBanHours.value = 24
+  banDialogVisible.value = true
+}
+
+async function submitBan() {
+  if (!banRow.value) return
+  banSubmitting.value = true
+  try {
+    await usersApi.banUser(
+      banRow.value.id,
+      banPreset.value,
+      banPreset.value === 'custom' ? customBanHours.value : undefined,
+    )
+    ElMessage.success('已设置封禁')
+    banDialogVisible.value = false
+    await load()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '封禁失败')
+  } finally {
+    banSubmitting.value = false
+  }
+}
+
+async function doUnban(row: User) {
+  if (isSelf(row)) {
+    ElMessage.warning('不能对当前登录账号操作')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `确定解除用户「${row.displayName?.trim() || row.username}」的封禁？`,
+      '解封',
+      { type: 'warning' },
+    )
+    await usersApi.unbanUser(row.id)
+    ElMessage.success('已解封')
+    await load()
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : '解封失败')
+  }
+}
+
 async function remove(row: User) {
   try {
-    await ElMessageBox.confirm(`确定删除用户「${row.username}」？`, '提示', { type: 'warning' })
+    await ElMessageBox.confirm(`确定删除用户「${row.displayName?.trim() || row.username}」？`, '提示', {
+      type: 'warning',
+    })
     await usersApi.deleteUser(row.id)
     ElMessage.success('已删除')
     await load()
-  } catch {
-    /* cancel */
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    ElMessage.error(e instanceof Error ? e.message : '删除失败')
   }
 }
 </script>
@@ -203,9 +271,11 @@ async function remove(row: User) {
       <el-table-column prop="id" label="用户ID" width="88" />
       <el-table-column label="头像" width="72" align="center">
         <template #default="{ row }">
-          <el-avatar :size="36" :src="row.avatar ? resolveFileUrl(row.avatar) : undefined" class="!bg-slate-200">
-            {{ row.username?.[0] || 'U' }}
-          </el-avatar>
+          <PreviewAvatar
+            :size="36"
+            :src="row.avatar"
+            :fallback-text="row.displayName?.trim() || row.username || 'U'"
+          />
         </template>
       </el-table-column>
       <el-table-column prop="username" label="用户名" min-width="140" />
@@ -219,15 +289,31 @@ async function remove(row: User) {
           <el-tag :type="row.role === 'ADMIN' ? 'danger' : 'success'" effect="light">{{ row.role }}</el-tag>
         </template>
       </el-table-column>
+      <el-table-column label="账号状态" width="100" align="center">
+        <template #default="{ row }">
+          <el-tag v-if="row.banned" type="danger" size="small">封禁中</el-tag>
+          <el-tag v-else type="success" size="small">正常</el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="封禁至" width="168">
+        <template #default="{ row }">
+          <span v-if="row.bannedUntil" class="text-xs text-slate-600">{{ fmtDateTime(row.bannedUntil) }}</span>
+          <span v-else class="text-slate-400">—</span>
+        </template>
+      </el-table-column>
       <el-table-column label="创建时间" width="172">
         <template #default="{ row }">{{ fmtDateTime(row.createdAt) }}</template>
       </el-table-column>
       <el-table-column label="修改时间" width="172">
         <template #default="{ row }">{{ fmtDateTime(row.updatedAt) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="280" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click="openEdit(row)">编辑</el-button>
+          <el-button v-if="!row.banned" link type="warning" :disabled="isSelf(row)" @click="openBanDialog(row)">
+            封禁
+          </el-button>
+          <el-button v-else link type="success" :disabled="isSelf(row)" @click="doUnban(row)">解封</el-button>
           <el-button link type="danger" @click="remove(row)">删除</el-button>
         </template>
       </el-table-column>
@@ -255,6 +341,14 @@ async function remove(row: User) {
         <el-form-item label="用户名" required>
           <el-input v-model="form.username" placeholder="登录用户名" />
         </el-form-item>
+        <el-form-item label="显示名">
+          <el-input
+            v-model="form.displayName"
+            clearable
+            placeholder="可选；与登录名均不可与他人重复"
+            maxlength="128"
+          />
+        </el-form-item>
         <el-form-item v-if="dialogMode === 'create'" label="初始密码">
           <el-input v-model="form.password" type="password" show-password placeholder="默认 123456" />
         </el-form-item>
@@ -263,9 +357,12 @@ async function remove(row: User) {
         </el-form-item>
         <el-form-item v-if="dialogMode === 'edit'" label="头像">
           <div class="flex flex-wrap items-center gap-3">
-            <el-avatar :size="64" :src="editAvatarSrc" class="!bg-slate-200">
-              {{ form.username?.[0] || 'U' }}
-            </el-avatar>
+            <PreviewAvatar
+              :size="64"
+              :src="form.avatar"
+              :fallback-text="form.displayName?.trim() || form.username || 'U'"
+              :previewable="true"
+            />
             <div class="flex flex-col gap-1">
               <el-upload
                 :show-file-list="false"
@@ -291,6 +388,34 @@ async function remove(row: User) {
       <template #footer>
         <el-button @click="dialogVisible = false">取消</el-button>
         <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="banDialogVisible" title="封禁账号" width="440px" destroy-on-close @closed="banRow = null">
+      <p v-if="banRow" class="text-sm text-slate-600 m-0 mb-3">
+        用户：<strong>{{ banRow.displayName?.trim() || banRow.username }}</strong>
+        <span v-if="banRow.customDisplayName?.trim()" class="text-slate-500 text-xs ml-1"
+          >（登录名 {{ banRow.username }}）</span
+        >
+      </p>
+      <el-form label-position="top">
+        <el-form-item label="封禁时长">
+          <el-radio-group v-model="banPreset" class="flex flex-col items-start gap-2">
+            <el-radio label="1h">1 小时</el-radio>
+            <el-radio label="1d">1 天</el-radio>
+            <el-radio label="1w">1 周</el-radio>
+            <el-radio label="1m">1 个月</el-radio>
+            <el-radio label="permanent">永久</el-radio>
+            <el-radio label="custom">自定义（小时）</el-radio>
+          </el-radio-group>
+        </el-form-item>
+        <el-form-item v-if="banPreset === 'custom'" label="小时数">
+          <el-input-number v-model="customBanHours" :min="1" :max="8760" class="!w-full" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="banDialogVisible = false">取消</el-button>
+        <el-button type="primary" :loading="banSubmitting" @click="submitBan">确定封禁</el-button>
       </template>
     </el-dialog>
   </div>

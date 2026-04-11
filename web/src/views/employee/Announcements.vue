@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, reactive, ref, watch } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import * as annApi from '@/api/announcements'
@@ -46,6 +47,7 @@ async function load() {
 }
 
 onMounted(() => void load())
+useListAutoRefresh(load, 22000)
 
 watch(
   () => route.query.id,

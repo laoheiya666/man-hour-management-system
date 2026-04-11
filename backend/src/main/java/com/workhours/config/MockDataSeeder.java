@@ -16,10 +16,14 @@ import org.springframework.stereotype.Component;
 @ConditionalOnProperty(prefix = "app.mock-data", name = "enabled", havingValue = "true")
 public class MockDataSeeder implements CommandLineRunner {
 
+    private final AppInitProperties appInitProperties;
     private final MockDataSeedService mockDataSeedService;
 
     @Override
     public void run(String... args) {
+        if (!appInitProperties.isLocalMode()) {
+            return;
+        }
         mockDataSeedService.seedIfNeeded();
     }
 }

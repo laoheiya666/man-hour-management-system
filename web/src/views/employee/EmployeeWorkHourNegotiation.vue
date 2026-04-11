@@ -120,8 +120,35 @@ function reqStatusLabel(v: string | undefined) {
     CONFIRMED: '已生效',
     REJECTED: '我已拒绝',
     ADMIN_DECLINED: '管理员已驳回',
+    WITHDRAWN: '已撤回',
   }
   return (v && m[v]) || v || '—'
+}
+
+async function withdrawMyRequest(row: WorkHourAdjustmentRow) {
+  if (!row.canWithdraw) return
+  try {
+    await ElMessageBox.confirm(
+      '撤回后，管理员侧待办通知将删除，无需再审批本申请。确定撤回？',
+      '撤回申请',
+      { type: 'warning' },
+    )
+    await adjApi.withdrawAdjustment(row.id)
+    ElMessage.success('已撤回')
+    reqPage.current = 1
+    await loadMyRequests()
+    if (detailRow.value?.id === row.id) {
+      try {
+        detailRow.value = await adjApi.getAdjustment(row.id)
+        detailAttachments.value = parseAdjustmentAttachments(detailRow.value.attachmentsJson)
+      } catch {
+        detailOpen.value = false
+      }
+    }
+  } catch (e) {
+    if (e === 'cancel' || e === 'close') return
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  }
 }
 
 function onReqPageChange(p: number) {
@@ -146,6 +173,8 @@ const taskSearchLoading = ref(false)
 const empSaving = ref(false)
 const attachUploading = ref(false)
 const empAttachments = ref<AdjustmentAttachment[]>([])
+/** 上传完成前：本地预览（图片/视频/PDF） */
+const empAttachUploadPreview = ref<{ url: string; name: string; kind: 'image' | 'video' | 'pdf' } | null>(null)
 
 async function remoteSearchTasks(q: string) {
   taskSearchLoading.value = true
@@ -166,21 +195,38 @@ async function remoteSearchTasks(q: string) {
 }
 
 async function handleEmpAttach(opt: UploadRequestOptions) {
+  const raw = opt.file as File
+  const kind = raw.type.startsWith('image/')
+    ? 'image'
+    : raw.type.startsWith('video/')
+      ? 'video'
+      : raw.type === 'application/pdf'
+        ? 'pdf'
+        : null
+  let localPreviewUrl: string | null = null
+  if (kind) {
+    localPreviewUrl = URL.createObjectURL(raw)
+    empAttachUploadPreview.value = { url: localPreviewUrl, name: raw.name, kind }
+  }
   attachUploading.value = true
   try {
-    const res = await uploadFile(opt.file as File)
-    if (res.url) {
+    const res = await uploadFile(raw)
+    if (res.url?.trim() || res.objectKey?.trim()) {
       empAttachments.value.push({
-        url: res.url,
-        originalName: (opt.file as File).name,
+        url: res.url?.trim() || '',
+        originalName: raw.name,
         objectKey: res.objectKey,
       })
       ElMessage.success('已上传')
+    } else {
+      ElMessage.warning('上传未返回文件地址')
     }
     opt.onSuccess?.(res as never)
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '上传失败')
   } finally {
+    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
+    empAttachUploadPreview.value = null
     attachUploading.value = false
   }
 }
@@ -374,9 +420,12 @@ onMounted(() => {
                 <el-button type="primary" link @click="openDetail(row)">查看</el-button>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="120" fixed="right">
+            <el-table-column label="操作" width="160" fixed="right">
               <template #default="{ row }">
-                <el-button v-if="row.status === 'PENDING'" type="primary" link @click="switchToPendingTab">
+                <el-button v-if="row.canWithdraw" type="warning" link @click="withdrawMyRequest(row)">
+                  撤回
+                </el-button>
+                <el-button v-else-if="row.status === 'PENDING'" type="primary" link @click="switchToPendingTab">
                   去确认
                 </el-button>
               </template>
@@ -454,6 +503,28 @@ onMounted(() => {
                   >
                     <el-button type="primary" plain :loading="attachUploading">上传文件</el-button>
                   </el-upload>
+                  <div
+                    v-if="empAttachUploadPreview"
+                    class="rounded-lg border border-sky-100 bg-sky-50/60 p-3"
+                  >
+                    <div class="text-xs text-slate-600 mb-2">正在上传：{{ empAttachUploadPreview.name }}</div>
+                    <div v-if="empAttachUploadPreview.kind === 'image'" class="max-h-52 overflow-hidden rounded border bg-white">
+                      <img :src="empAttachUploadPreview.url" class="max-h-52 w-full object-contain" alt="" />
+                    </div>
+                    <video
+                      v-else-if="empAttachUploadPreview.kind === 'video'"
+                      :src="empAttachUploadPreview.url"
+                      controls
+                      playsinline
+                      class="max-h-52 w-full rounded bg-black object-contain"
+                      preload="metadata"
+                    />
+                    <iframe
+                      v-else-if="empAttachUploadPreview.kind === 'pdf'"
+                      :src="empAttachUploadPreview.url"
+                      class="h-44 w-full rounded border border-slate-200 bg-white"
+                    />
+                  </div>
                   <NegotiationAttachmentsPanel :attachments="empAttachments" @remove="removeEmpAttach" />
                 </div>
               </el-form-item>
@@ -466,6 +537,9 @@ onMounted(() => {
 
     <el-drawer v-model="detailOpen" title="协商详情" size="520px" destroy-on-close>
       <template v-if="detailRow">
+        <div v-if="detailRow.canWithdraw" class="mb-3">
+          <el-button type="warning" plain size="small" @click="withdrawMyRequest(detailRow)">撤回申请</el-button>
+        </div>
         <p class="text-sm text-slate-600">
           单号 #{{ detailRow.id }} · {{ detailRow.taskTitle || '任务' }} · 任务ID {{ detailRow.taskId }} ·
           {{ detailRow.oldHours }}h → {{ detailRow.newHours }}h

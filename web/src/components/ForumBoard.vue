@@ -3,7 +3,7 @@ import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { QuillEditor } from '@vueup/vue-quill'
 import '@vueup/vue-quill/dist/vue-quill.snow.css'
-import { Document, View, Star, StarFilled, Delete, Plus } from '@element-plus/icons-vue'
+import { Document, View, Star, StarFilled, Delete, Plus, VideoPlay } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 import { uploadFile } from '@/api/files'
 import * as forumApi from '@/api/forum'
@@ -24,7 +24,8 @@ const total = ref(0)
 const page = reactive({ current: 1, size: 10 })
 const keyword = ref('')
 const mineOnly = ref(false)
-const favoritesOnly = ref(false)
+/** 勿用 boolean 作 el-radio label，否则可能得到字符串 \"false\"（仍为 truthy）误判为收藏模式 */
+const listScope = ref<'all' | 'favorites'>('all')
 const hotPosts = ref<ForumPost[]>([])
 
 // Image preview
@@ -40,6 +41,8 @@ const createForm = reactive({ title: '' })
 const createHtml = ref('')
 const creating = ref(false)
 const createPendingFiles = ref<{ file: File; fileType: 'FILE' | 'VIDEO'; previewUrl?: string }[]>([])
+const createPendingVideoDialogOpen = ref(false)
+const createPendingVideoUrl = ref('')
 
 type PostAtt = { hash: string; fileType: 'FILE' | 'VIDEO'; originalName: string; size: number }
 
@@ -66,15 +69,23 @@ function goPost(id: number) {
 
 function previewPendingFile(pf: { file: File; previewUrl?: string }) {
   if (pf.file.type.startsWith('image/')) {
-    const url = window.URL.createObjectURL(pf.file)
+    const url = pf.previewUrl || window.URL.createObjectURL(pf.file)
     imagePreviewUrls.value = [url]
     imagePreviewInitialIndex.value = 0
     imagePreviewVisible.value = true
   } else if (pf.file.type === 'application/pdf') {
-    pdfPreviewUrl.value = window.URL.createObjectURL(pf.file)
+    pdfPreviewUrl.value = pf.previewUrl || window.URL.createObjectURL(pf.file)
     pdfPreviewName.value = pf.file.name
     pdfPreviewVisible.value = true
+  } else if (pf.file.type.startsWith('video/') && pf.previewUrl) {
+    createPendingVideoUrl.value = pf.previewUrl
+    createPendingVideoDialogOpen.value = true
   }
+}
+
+function openCreatePendingVideo(url: string) {
+  createPendingVideoUrl.value = url
+  createPendingVideoDialogOpen.value = true
 }
 
 watch(
@@ -100,7 +111,7 @@ async function load(silent = false) {
   if (!silent) loading.value = true
   try {
     let data
-    if (favoritesOnly.value) {
+    if (listScope.value === 'favorites') {
       data = await forumApi.listMyFavorites({
         page: page.current,
         size: page.size,
@@ -178,7 +189,10 @@ function onCreateFilePick(e: Event) {
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
-  const previewUrl = file.type.startsWith('image/') ? window.URL.createObjectURL(file) : undefined
+  let previewUrl: string | undefined
+  if (file.type.startsWith('image/')) previewUrl = URL.createObjectURL(file)
+  else if (file.type.startsWith('video/')) previewUrl = URL.createObjectURL(file)
+  else if (file.type === 'application/pdf') previewUrl = URL.createObjectURL(file)
   createPendingFiles.value.push({ file, fileType: inferFileType(file), previewUrl })
 }
 
@@ -299,11 +313,11 @@ async function createTopic() {
     <div class="flex flex-wrap items-center justify-between gap-4">
       <h2 class="text-lg font-semibold text-[#0f172a] m-0">论坛</h2>
       <div class="flex flex-wrap gap-2 items-center">
-        <el-radio-group v-model="favoritesOnly" size="small" @change="search">
-          <el-radio-button :label="false">全部</el-radio-button>
-          <el-radio-button :label="true">我的收藏</el-radio-button>
+        <el-radio-group v-model="listScope" size="small" @change="search">
+          <el-radio-button label="all">全部</el-radio-button>
+          <el-radio-button label="favorites">我的收藏</el-radio-button>
         </el-radio-group>
-        <el-switch v-if="!favoritesOnly" v-model="mineOnly" active-text="我的帖子" @change="search" />
+        <el-switch v-if="listScope === 'all'" v-model="mineOnly" active-text="我的帖子" @change="search" />
         <el-input v-model="keyword" placeholder="标题/正文" clearable class="!w-44" @keyup.enter="search" />
         <el-button type="primary" @click="search">查询</el-button>
         <el-button type="success" @click="createOpen = true">发帖</el-button>
@@ -324,29 +338,38 @@ async function createTopic() {
           <span v-else class="text-slate-600">{{ row.authorName || `用户${row.userId ?? '—'}` }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="赞/收藏/评" width="160">
+      <el-table-column label="赞/收藏/评" min-width="200">
         <template #default="{ row }">
-          <div class="flex items-center gap-2">
-            <LikeThumbIcon class="text-lg shrink-0" :class="row.liked ? 'text-rose-500' : 'text-slate-400'" />
-            <span>{{ row.likes ?? 0 }}</span>
-            <span class="text-slate-300">|</span>
-            <el-icon class="text-amber-500 text-lg"><StarFilled v-if="row.favorited" /><Star v-else /></el-icon>
-            <span>{{ row.favorites ?? 0 }}</span>
-            <span class="text-slate-300">|</span>
-            <span>{{ row.commentCount ?? 0 }}</span>
+          <div class="flex flex-wrap items-center gap-x-1 gap-y-1 text-sm">
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 rounded border-0 bg-transparent px-1.5 py-0.5 text-slate-700 outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-slate-300/60"
+              @click.stop="onLike(row)"
+            >
+              <LikeThumbIcon class="text-lg shrink-0" :class="row.liked ? 'text-rose-500' : 'text-slate-400'" />
+              <span>{{ row.likes ?? 0 }}</span>
+            </button>
+            <span class="text-slate-300 px-0.5">|</span>
+            <button
+              type="button"
+              class="inline-flex items-center gap-0.5 rounded border-0 bg-transparent px-1.5 py-0.5 text-slate-700 outline-none hover:bg-slate-100 focus-visible:ring-2 focus-visible:ring-slate-300/60"
+              @click.stop="onFavorite(row)"
+            >
+              <el-icon class="text-lg" :class="row.favorited ? 'text-amber-500' : 'text-slate-400'">
+                <StarFilled v-if="row.favorited" />
+                <Star v-else />
+              </el-icon>
+              <span>{{ row.favorites ?? 0 }}</span>
+            </button>
+            <span class="text-slate-300 px-0.5">|</span>
+            <span class="text-slate-600 tabular-nums">{{ row.commentCount ?? 0 }}</span>
           </div>
         </template>
       </el-table-column>
       <el-table-column prop="createdAt" label="时间" width="180" />
-      <el-table-column label="操作" width="200" fixed="right">
+      <el-table-column label="操作" width="88" fixed="right">
         <template #default="{ row }">
           <el-button link type="primary" @click.stop="goPost(row.id)">查看</el-button>
-          <el-button link :type="row.liked ? 'primary' : 'info'" @click.stop="onLike(row)">
-            <LikeThumbIcon class="text-lg" :class="row.liked ? 'text-rose-500' : 'text-slate-400'" />
-          </el-button>
-          <el-button link :type="row.favorited ? 'warning' : 'info'" @click.stop="onFavorite(row)">
-            <el-icon size="18"><StarFilled v-if="row.favorited" /><Star /></el-icon>
-          </el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -402,8 +425,8 @@ async function createTopic() {
               :key="i"
               class="rounded-lg border border-slate-200 bg-white p-3"
             >
-              <!-- 图片预览 -->
-              <div v-if="pf.previewUrl" class="space-y-2">
+              <!-- 图片 -->
+              <div v-if="pf.previewUrl && pf.file.type.startsWith('image/')" class="space-y-2">
                 <div class="flex items-center justify-between">
                   <span class="text-sm text-slate-600 truncate">{{ pf.file.name }}</span>
                   <div class="flex gap-1">
@@ -415,11 +438,62 @@ async function createTopic() {
                     </el-button>
                   </div>
                 </div>
-                <div class="h-40 rounded border overflow-hidden">
-                  <img :src="pf.previewUrl" class="w-full h-full object-contain bg-slate-50" />
+                <div
+                  class="h-40 rounded border overflow-hidden bg-slate-900/5 cursor-pointer select-none"
+                  title="点击放大预览"
+                  role="button"
+                  tabindex="0"
+                  @click="previewPendingFile(pf)"
+                  @keydown.enter.prevent="previewPendingFile(pf)"
+                >
+                  <img
+                    :src="pf.previewUrl"
+                    class="w-full h-full object-contain bg-slate-50"
+                    alt=""
+                  />
                 </div>
               </div>
-              <!-- 非图片文件 -->
+              <!-- 视频 -->
+              <div v-else-if="pf.previewUrl && pf.file.type.startsWith('video/')" class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-sm text-slate-600 truncate">{{ pf.file.name }}</span>
+                  <div class="flex gap-1">
+                    <el-button link type="primary" size="small" @click="openCreatePendingVideo(pf.previewUrl!)">
+                      <el-icon><VideoPlay /></el-icon>大屏
+                    </el-button>
+                    <el-button link type="danger" size="small" @click="removeCreateFile(i)">
+                      <el-icon><Delete /></el-icon>移除
+                    </el-button>
+                  </div>
+                </div>
+                <div class="h-40 rounded border overflow-hidden bg-black">
+                  <video
+                    :src="pf.previewUrl"
+                    controls
+                    playsinline
+                    class="w-full h-full object-contain"
+                    preload="metadata"
+                    title="双击可打开大屏预览（与「大屏」相同）"
+                    @dblclick.stop="openCreatePendingVideo(pf.previewUrl!)"
+                  />
+                </div>
+              </div>
+              <!-- PDF -->
+              <div v-else-if="pf.previewUrl && pf.file.type === 'application/pdf'" class="space-y-2">
+                <div class="flex items-center justify-between">
+                  <span class="text-sm text-slate-600 truncate">{{ pf.file.name }}</span>
+                  <div class="flex gap-1">
+                    <el-button link type="primary" size="small" @click="previewPendingFile(pf)">
+                      <el-icon><View /></el-icon>预览
+                    </el-button>
+                    <el-button link type="danger" size="small" @click="removeCreateFile(i)">
+                      <el-icon><Delete /></el-icon>移除
+                    </el-button>
+                  </div>
+                </div>
+                <iframe :src="pf.previewUrl" class="w-full h-44 rounded border border-slate-200 bg-slate-50" />
+              </div>
+              <!-- 其它类型 -->
               <div v-else class="flex items-center justify-between py-2">
                 <div class="flex items-center gap-2 min-w-0">
                   <el-icon class="shrink-0 text-slate-500"><Document /></el-icon>
@@ -452,6 +526,25 @@ async function createTopic() {
     <!-- PDF预览 -->
     <el-dialog v-model="pdfPreviewVisible" :title="pdfPreviewName" width="900px" destroy-on-close @closed="pdfPreviewUrl = ''">
       <iframe v-if="pdfPreviewUrl" class="w-full h-[75vh] rounded-lg border" :src="pdfPreviewUrl" />
+    </el-dialog>
+
+    <el-dialog
+      v-model="createPendingVideoDialogOpen"
+      title="视频预览"
+      width="min(920px, 96vw)"
+      destroy-on-close
+      align-center
+      append-to-body
+      @closed="createPendingVideoUrl = ''"
+    >
+      <video
+        v-if="createPendingVideoUrl"
+        :src="createPendingVideoUrl"
+        controls
+        playsinline
+        class="w-full max-h-[85vh] rounded-lg bg-black"
+        autoplay
+      />
     </el-dialog>
   </div>
 </template>

@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useListAutoRefresh } from '@/utils/useListAutoRefresh'
 import { ElMessage } from 'element-plus'
 import { ArrowDown } from '@element-plus/icons-vue'
 import { QuillEditor } from '@vueup/vue-quill'
@@ -14,6 +15,7 @@ import { normalizePage } from '@/utils/pageData'
 import { adminListRowSeq } from '@/utils/adminListSeq'
 import { taskStatusLabel } from '@/utils/taskStatus'
 import NegotiationAttachmentsPanel from '@/components/adjustment/NegotiationAttachmentsPanel.vue'
+import { dateRangeShortcuts, localYmd } from '@/utils/listDateQuery'
 
 const loading = ref(false)
 const rows = ref<WorkHourEntry[]>([])
@@ -35,14 +37,47 @@ const filters = reactive({
   dateRange: [] as string[],
 })
 
+/** 按工时记录落库时间（创建日），仅本地日历今日 */
+const onlyTodayRecord = ref(false)
+
 function pickRange(r: string[]): [string | undefined, string | undefined] {
   return r && r.length === 2 ? [r[0], r[1]] : [undefined, undefined]
+}
+
+watch(
+  () => filters.dateRange,
+  (dr) => {
+    if (!onlyTodayRecord.value) return
+    const t = localYmd()
+    if (!dr || dr.length !== 2 || dr[0] !== t || dr[1] !== t) {
+      onlyTodayRecord.value = false
+    }
+  },
+  { deep: true },
+)
+
+function onOnlyTodayRecordChange(on: boolean) {
+  if (on) {
+    const t = localYmd()
+    filters.dateRange = [t, t]
+  } else {
+    filters.dateRange = []
+  }
+  searchWh()
 }
 
 function listParams(): WorkHourListParams {
   const [pf, pt] = pickRange(filters.projectCreatedRange)
   const [af, at] = pickRange(filters.taskAssignedRange)
-  const [rf, rt] = pickRange(filters.dateRange)
+  let rf: string | undefined
+  let rt: string | undefined
+  if (onlyTodayRecord.value) {
+    const t = localYmd()
+    rf = t
+    rt = t
+  } else {
+    ;[rf, rt] = pickRange(filters.dateRange)
+  }
   return {
     page: page.current,
     size: page.size,
@@ -88,6 +123,7 @@ async function load() {
 }
 
 onMounted(() => void load())
+useListAutoRefresh(() => void load(), 25000)
 
 function onPageChange(p: number) {
   page.current = p
@@ -138,6 +174,7 @@ const adjReasonOneLine = ref('')
 const adjReasonHtml = ref('')
 const adjAttachments = ref<AdjustmentAttachment[]>([])
 const adjAttachUploading = ref(false)
+const adjAttachUploadPreview = ref<{ url: string; name: string; kind: 'image' | 'video' | 'pdf' } | null>(null)
 
 const editingId = ref<number | null>(null)
 
@@ -179,21 +216,38 @@ function removeAdjAttach(i: number) {
 }
 
 async function handleAdjAttach(opt: UploadRequestOptions) {
+  const raw = opt.file as File
+  const kind = raw.type.startsWith('image/')
+    ? 'image'
+    : raw.type.startsWith('video/')
+      ? 'video'
+      : raw.type === 'application/pdf'
+        ? 'pdf'
+        : null
+  let localPreviewUrl: string | null = null
+  if (kind) {
+    localPreviewUrl = URL.createObjectURL(raw)
+    adjAttachUploadPreview.value = { url: localPreviewUrl, name: raw.name, kind }
+  }
   adjAttachUploading.value = true
   try {
-    const res = await uploadFile(opt.file as File)
-    if (res.url) {
+    const res = await uploadFile(raw)
+    if (res.url?.trim() || res.objectKey?.trim()) {
       adjAttachments.value.push({
-        url: res.url,
-        originalName: (opt.file as File).name,
+        url: res.url?.trim() || '',
+        originalName: raw.name,
         objectKey: res.objectKey,
       })
       ElMessage.success('已上传')
+    } else {
+      ElMessage.warning('上传未返回文件地址')
     }
     opt.onSuccess?.(res as never)
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '上传失败')
   } finally {
+    if (localPreviewUrl) URL.revokeObjectURL(localPreviewUrl)
+    adjAttachUploadPreview.value = null
     adjAttachUploading.value = false
   }
 }
@@ -296,37 +350,56 @@ async function submitEditRemark() {
         <el-input-number v-model="filters.taskId" placeholder="任务ID" :min="1" class="!w-36" controls-position="right" />
         <el-input v-model="filters.taskTitle" placeholder="任务标题或ID" clearable class="!w-44" @keyup.enter="searchWh" />
         <el-input v-model="filters.projectTitle" placeholder="项目名称" clearable class="!w-40" @keyup.enter="searchWh" />
-        <el-input v-model="filters.assigneeKeyword" placeholder="负责人(用户名)" clearable class="!w-44" @keyup.enter="searchWh" />
+        <el-input v-model="filters.assigneeKeyword" placeholder="负责人(登录名或显示名)" clearable class="!w-44" @keyup.enter="searchWh" />
         <el-input-number v-model="filters.reworkRound" placeholder="打回次数" :min="0" class="!w-32" controls-position="right" />
       </div>
       <div class="flex flex-wrap gap-2 items-end">
-        <el-date-picker
-          v-model="filters.projectCreatedRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="项目创建起"
-          end-placeholder="项目创建止"
-          value-format="YYYY-MM-DD"
-          class="!w-[280px]"
-        />
-        <el-date-picker
-          v-model="filters.taskAssignedRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="任务下发起"
-          end-placeholder="任务下发止"
-          value-format="YYYY-MM-DD"
-          class="!w-[280px]"
-        />
-        <el-date-picker
-          v-model="filters.dateRange"
-          type="daterange"
-          range-separator="至"
-          start-placeholder="记录时间起"
-          end-placeholder="记录时间止"
-          value-format="YYYY-MM-DD"
-          class="!w-[280px]"
-        />
+        <div class="wh-daterange-clip">
+          <el-date-picker
+            v-model="filters.projectCreatedRange"
+            type="daterange"
+            unlink-panels
+            range-separator="至"
+            start-placeholder="项目创建起"
+            end-placeholder="项目创建止"
+            value-format="YYYY-MM-DD"
+            :shortcuts="dateRangeShortcuts"
+            class="!w-full"
+          />
+        </div>
+        <div class="wh-daterange-clip">
+          <el-date-picker
+            v-model="filters.taskAssignedRange"
+            type="daterange"
+            unlink-panels
+            range-separator="至"
+            start-placeholder="任务下发起"
+            end-placeholder="任务下发止"
+            value-format="YYYY-MM-DD"
+            :shortcuts="dateRangeShortcuts"
+            class="!w-full"
+          />
+        </div>
+        <div class="wh-daterange-clip">
+          <el-date-picker
+            v-model="filters.dateRange"
+            type="daterange"
+            unlink-panels
+            range-separator="至"
+            start-placeholder="记录时间起"
+            end-placeholder="记录时间止"
+            value-format="YYYY-MM-DD"
+            :shortcuts="dateRangeShortcuts"
+            class="!w-full"
+          />
+        </div>
+        <div
+          class="flex items-center gap-2 h-8 px-2 rounded-lg border border-slate-200 bg-white shrink-0"
+          title="按本条工时记录落库时间（创建日），仅本地日历今日"
+        >
+          <el-switch v-model="onlyTodayRecord" size="small" @change="onOnlyTodayRecordChange" />
+          <span class="text-xs text-slate-600 whitespace-nowrap">仅看今日记录</span>
+        </div>
       </div>
       <div class="flex flex-wrap gap-2 items-end">
         <el-input-number v-model="filters.hoursMin" placeholder="工时≥" :min="0" :precision="2" :step="0.5" class="!w-32" controls-position="right" />
@@ -507,6 +580,28 @@ async function submitEditRemark() {
             >
               <el-button type="primary" plain :loading="adjAttachUploading">上传文件</el-button>
             </el-upload>
+            <div
+              v-if="adjAttachUploadPreview"
+              class="rounded-lg border border-sky-100 bg-sky-50/60 p-3"
+            >
+              <div class="text-xs text-slate-600 mb-2">正在上传：{{ adjAttachUploadPreview.name }}</div>
+              <div v-if="adjAttachUploadPreview.kind === 'image'" class="max-h-52 overflow-hidden rounded border bg-white">
+                <img :src="adjAttachUploadPreview.url" class="max-h-52 w-full object-contain" alt="" />
+              </div>
+              <video
+                v-else-if="adjAttachUploadPreview.kind === 'video'"
+                :src="adjAttachUploadPreview.url"
+                controls
+                playsinline
+                class="max-h-52 w-full rounded bg-black object-contain"
+                preload="metadata"
+              />
+              <iframe
+                v-else-if="adjAttachUploadPreview.kind === 'pdf'"
+                :src="adjAttachUploadPreview.url"
+                class="h-44 w-full rounded border border-slate-200 bg-white"
+              />
+            </div>
             <NegotiationAttachmentsPanel :attachments="adjAttachments" @remove="removeAdjAttach" />
           </div>
         </el-form-item>

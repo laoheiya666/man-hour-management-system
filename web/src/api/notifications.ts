@@ -86,10 +86,23 @@ export function adminLinkLabel(n: AppNotification) {
   return '前往'
 }
 
+/** 解析未读总数：兼容 axios 已解包为 { count }，以及仍带一层 { data: { count } } 的情况 */
+function parseUnreadCountPayload(raw: unknown): number {
+  if (typeof raw === 'number') return raw
+  if (raw && typeof raw === 'object') {
+    const o = raw as Record<string, unknown>
+    if (typeof o.count === 'number') return o.count
+    const inner = o.data
+    if (inner && typeof inner === 'object' && typeof (inner as Record<string, unknown>).count === 'number') {
+      return (inner as { count: number }).count
+    }
+  }
+  return 0
+}
+
 export async function getUnreadCount() {
-  const { data } = await http.get<{ count?: number } | number>('/api/notifications/unread-count')
-  if (typeof data === 'number') return data
-  return data?.count ?? 0
+  const res = await http.get('/api/notifications/unread-count')
+  return parseUnreadCountPayload(res.data)
 }
 
 export async function listNotifications(params: {

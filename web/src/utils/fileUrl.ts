@@ -58,7 +58,7 @@ export function isImageName(name: string | undefined, contentType?: string | nul
 export function isVideoName(name: string | undefined, contentType?: string | null): boolean {
   if (contentType && /^video\//i.test(contentType)) return true
   const e = extOf(name)
-  return ['mp4', 'webm', 'ogg', 'mov', 'm4v'].includes(e)
+  return ['mp4', 'webm', 'ogg', 'mov', 'm4v', 'mkv', 'avi'].includes(e)
 }
 
 export function isPdfName(name: string | undefined, contentType?: string | null): boolean {
