@@ -1081,6 +1081,38 @@ public class TaskService {
         if (!TaskStatus.PENDING_REVIEW.equals(t.getStatus())) {
             throw new BusinessException("状态不是待审核");
         }
+        if (Boolean.TRUE.equals(t.getPendingReapproveReuseWorklog())) {
+            if (Boolean.TRUE.equals(t.getNegotiationReopenBookPending())) {
+                throw new BusinessException("数据状态冲突：同时存在协商改账与保留原入账，请联系管理员处理。");
+            }
+            WorkLog last =
+                    workLogMapper.selectOne(
+                            new LambdaQueryWrapper<WorkLog>()
+                                    .eq(WorkLog::getTaskId, taskId)
+                                    .orderByDesc(WorkLog::getId)
+                                    .last("LIMIT 1"));
+            if (last == null) {
+                throw new BusinessException("未找到已入账工时记录，无法完成审核。请取消「保留原入账」后重试或联系管理员。");
+            }
+            t.setPendingReapproveReuseWorklog(false);
+            t.setPendingLogHours(null);
+            t.setStatus(TaskStatus.COMPLETED);
+            taskMapper.updateById(t);
+            notificationService.notifyUser(
+                    t.getUserId(),
+                    "任务已通过",
+                    "任务已完成；本次沿用原工时入账记录（记录时间不变）。",
+                    "TASK_DONE",
+                    t.getId());
+            int rrReuse = t.getReworkRound() == null ? 0 : t.getReworkRound();
+            appendTimeline(
+                    taskId,
+                    TaskTimelineEventType.ADMIN_APPROVE,
+                    "<p>管理员审核通过；沿用原工时入账记录（记录时间不变）。</p>",
+                    rrReuse);
+            refreshProjectLastCompletedWorkHours(t.getProjectId());
+            return t;
+        }
         BigDecimal hours = resolveHoursToBookOnApproval(t);
         t.setPendingLogHours(null);
         boolean isRework = t.getReworkRound() != null && t.getReworkRound() > 0;
@@ -1153,18 +1185,34 @@ public class TaskService {
 
     /**
      * 从「待审核」打回：照常进入已打回。
-     * 从「已完成」打回：撤销最近一次审核通过产生的工时记录，并收回当时给予的 5 分等级分（不低于 0），再进入已打回。
+     * 从「已完成」打回：默认撤销最近一次审核通过产生的工时记录并扣回 5 分；若 {@code preserveExistingWorklog} 为 true
+     * 则保留 work_log，并置 {@link Task#getPendingReapproveReuseWorklog()}，待再次审核通过时不新增记录、不重复加分。
      */
     @Transactional
-    public Task sendBack(Long taskId, String reason, LocalDateTime reworkDeadline) {
+    public Task sendBack(Long taskId, String reason, LocalDateTime reworkDeadline, boolean preserveExistingWorklog) {
         assertAdmin();
         Task t = get(taskId);
         boolean fromCompleted = TaskStatus.COMPLETED.equals(t.getStatus());
         if (!TaskStatus.PENDING_REVIEW.equals(t.getStatus()) && !fromCompleted) {
             throw new BusinessException("仅待审核或已完成的任务可打回");
         }
-        if (fromCompleted) {
-            revokeLatestCompletionWorklogAndScore(t);
+        boolean keepLog = fromCompleted && preserveExistingWorklog;
+        if (keepLog) {
+            if (Boolean.TRUE.equals(t.getNegotiationReopenBookPending())) {
+                throw new BusinessException("当前任务有待处理的协商改账，请先完成协商；或使用普通打回（将撤销原入账）。");
+            }
+            Long wlCount =
+                    workLogMapper.selectCount(
+                            new LambdaQueryWrapper<WorkLog>().eq(WorkLog::getTaskId, taskId));
+            if (wlCount == null || wlCount == 0) {
+                throw new BusinessException("该任务尚无已入账工时，无法保留原记录，请取消勾选后重试。");
+            }
+            t.setPendingReapproveReuseWorklog(true);
+        } else {
+            if (fromCompleted) {
+                revokeLatestCompletionWorklogAndScore(t);
+            }
+            t.setPendingReapproveReuseWorklog(false);
         }
         t.setStatus(TaskStatus.SENT_BACK);
         t.setRejectReason(reason);
@@ -1182,12 +1230,16 @@ public class TaskService {
         t.setNegotiationReopenBookPending(false);
         taskMapper.updateById(t);
         appendTimeline(taskId, TaskTimelineEventType.ADMIN_SEND_BACK, reason != null ? reason : "", rr);
+        String backBody =
+                keepLog
+                        ? "管理员将已完成的任务打回，请按新要求返工。原工时入账记录保留，修复通过后不新增工时记录、记录时间不变。"
+                        : fromCompleted
+                                ? "管理员将已完成的任务打回，请按新要求返工；原计入工时已撤销。后续入账工时请以工时协商中心约定为准。"
+                                : "管理员已打回任务，请按新要求返工。后续入账工时请以工时协商中心约定为准。";
         notificationService.notifyUser(
                 t.getUserId(),
                 "任务已打回",
-                fromCompleted
-                        ? "管理员将已完成的任务打回，请按新要求返工；原计入工时已撤销。后续入账工时请以工时协商中心约定为准。"
-                        : "管理员已打回任务，请按新要求返工。后续入账工时请以工时协商中心约定为准。",
+                backBody,
                 "TASK_BACK",
                 t.getId());
         refreshProjectLastCompletedWorkHours(t.getProjectId());

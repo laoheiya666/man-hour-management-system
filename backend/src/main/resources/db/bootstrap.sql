@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   deadline_remind_sent TINYINT(1) NOT NULL DEFAULT 0 COMMENT '截止前15分钟提醒是否已发',
   pending_log_hours DECIMAL(10,2) DEFAULT NULL COMMENT '打回时可指定：下次审核通过时按此工时计入',
   negotiation_reopen_book_pending TINYINT(1) NOT NULL DEFAULT 0 COMMENT '协商重开：下次审核通过更新原完工记录',
+  pending_reapprove_reuse_worklog TINYINT(1) NOT NULL DEFAULT 0 COMMENT '保留原入账打回：下次审核通过复用原 work_log',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_task_proj FOREIGN KEY (project_id) REFERENCES projects(id),

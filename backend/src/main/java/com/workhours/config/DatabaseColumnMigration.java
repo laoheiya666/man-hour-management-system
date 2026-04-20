@@ -81,6 +81,8 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                     "ALTER TABLE tasks ADD COLUMN assigned_at DATETIME DEFAULT NULL COMMENT '任务下发/改派给当前负责人的时间'");
             addColumnIfMissing("tasks", "negotiation_reopen_book_pending",
                     "ALTER TABLE tasks ADD COLUMN negotiation_reopen_book_pending TINYINT(1) NOT NULL DEFAULT 0 COMMENT '协商重开：下次审核通过时更新原完工工时记录'");
+            addColumnIfMissing("tasks", "pending_reapprove_reuse_worklog",
+                    "ALTER TABLE tasks ADD COLUMN pending_reapprove_reuse_worklog TINYINT(1) NOT NULL DEFAULT 0 COMMENT '保留原入账打回：下次审核通过复用原 work_log'");
             backfillTaskAssignedAt();
             addColumnIfMissing("announcements", "is_pinned",
                     "ALTER TABLE announcements ADD COLUMN is_pinned TINYINT(1) NOT NULL DEFAULT 0");

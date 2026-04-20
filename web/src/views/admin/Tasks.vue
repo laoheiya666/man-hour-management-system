@@ -76,9 +76,11 @@ const assigning = ref(false)
 
 const sendBackOpen = ref(false)
 const sendBackTaskId = ref<number | null>(null)
+const sendBackFromCompleted = ref(false)
 const sendBackForm = reactive({
   reason: '',
   reworkDeadline: '',
+  preserveExistingWorklog: false,
 })
 const sendBackLoading = ref(false)
 
@@ -310,8 +312,10 @@ async function onReviewApprove(row: Task) {
 
 function openSendBack(row: Task) {
   sendBackTaskId.value = row.id
+  sendBackFromCompleted.value = row.status === 'COMPLETED'
   sendBackForm.reason = ''
   sendBackForm.reworkDeadline = ''
+  sendBackForm.preserveExistingWorklog = false
   sendBackOpen.value = true
 }
 
@@ -326,6 +330,7 @@ async function submitSendBack() {
     await tasksApi.sendBackTask(sendBackTaskId.value, {
       reason: sendBackForm.reason,
       reworkDeadline: sendBackForm.reworkDeadline || undefined,
+      preserveExistingWorklog: sendBackFromCompleted.value ? sendBackForm.preserveExistingWorklog : undefined,
     })
     ElMessage.success('已打回')
     sendBackOpen.value = false
@@ -709,6 +714,11 @@ async function onDelete(row: Task) {
             placeholder="不填则默认约 7 天后"
             class="!w-full"
           />
+        </el-form-item>
+        <el-form-item v-if="sendBackFromCompleted" label="">
+          <el-checkbox v-model="sendBackForm.preserveExistingWorklog">
+            保持原入账工时与记录时间（不撤销工时记录；再次通过后不新增记录）
+          </el-checkbox>
         </el-form-item>
       </el-form>
       <template #footer>

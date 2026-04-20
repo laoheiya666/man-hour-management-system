@@ -69,6 +69,8 @@ const sendBackOpen = ref(false)
 const sendBackForm = reactive({
   reason: '',
   reworkDeadline: '' as string,
+  /** 仅「已完成」打回：保留原 work_log，再次通过审核不新增记录、不改变记录时间 */
+  preserveExistingWorklog: false,
 })
 const sendBackLoading = ref(false)
 
@@ -226,6 +228,7 @@ async function quickApprove() {
 function openSendBack() {
   sendBackForm.reason = ''
   sendBackForm.reworkDeadline = ''
+  sendBackForm.preserveExistingWorklog = false
   sendBackOpen.value = true
 }
 
@@ -240,6 +243,8 @@ async function submitSendBack() {
     await tasksApi.sendBackTask(task.value.id, {
       reason: sendBackForm.reason,
       reworkDeadline: sendBackForm.reworkDeadline || undefined,
+      preserveExistingWorklog:
+        task.value.status === 'COMPLETED' ? sendBackForm.preserveExistingWorklog : undefined,
     })
     ElMessage.success('已打回')
     sendBackOpen.value = false
@@ -532,7 +537,7 @@ onMounted(() => {
       >
         <h3 class="text-base font-semibold text-amber-950 m-0 mb-2">已完成任务 · 打回返工</h3>
         <p class="text-sm text-slate-700 m-0 mb-4">
-          将任务重新置为「已打回」。系统会撤销最近一次审核通过产生的工时记录，并扣回当时奖励的 5 分等级分（不低于 0）；返工轮次 +1。员工需点击「接受」后继续处理。若仅需修改已入账工时而不打回，可前往「工时记录」在对应记录上点击「申请调整工时」；进度请在「工时调整记录」中查看。
+          将任务重新置为「已打回」，返工轮次 +1，员工需点击「接受」后继续处理。默认会<strong>撤销</strong>最近一次审核产生的工时记录并扣回当时奖励的 5 分（不低于 0），再次审核通过会<strong>重新入账</strong>并产生新的「记录时间」。若本次仅为修 bug、<strong>不调整工时</strong>，请在打回对话框中勾选「保持原入账工时与记录时间」。若仅需改已入账数值而不走返工，可前往「工时记录」申请调整工时。
         </p>
         <div class="flex flex-wrap gap-2">
           <el-button type="warning" size="large" @click="openSendBack">打回返工</el-button>
@@ -557,6 +562,11 @@ onMounted(() => {
             value-format="YYYY-MM-DD HH:mm:ss"
             class="!w-full"
           />
+        </el-form-item>
+        <el-form-item v-if="task?.status === 'COMPLETED'" label="">
+          <el-checkbox v-model="sendBackForm.preserveExistingWorklog">
+            保持原入账工时与记录时间（不撤销工时记录；员工再次通过后不新增记录，「记录时间」不变）
+          </el-checkbox>
         </el-form-item>
       </el-form>
       <template #footer>

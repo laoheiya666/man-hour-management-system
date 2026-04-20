@@ -205,7 +205,10 @@ public class TaskController {
     @PreAuthorize("hasRole('ADMIN')")
     public R<Map<String, Object>> sendBack(@PathVariable Long id, @RequestBody SendBackBody body) {
         LocalDateTime dl = body.getReworkDeadline() != null ? LocalDateTime.parse(body.getReworkDeadline().replace(" ", "T")) : null;
-        return R.ok(taskService.toVo(taskService.sendBack(id, body.getReason(), dl)));
+        return R.ok(
+                taskService.toVo(
+                        taskService.sendBack(
+                                id, body.getReason(), dl, body.isPreserveExistingWorklog())));
     }
 
     @GetMapping("/{id}/remain")
@@ -259,6 +262,8 @@ public class TaskController {
     public static class SendBackBody {
         private String reason;
         private String reworkDeadline;
+        /** 仅「已完成」打回有效：保留原 work_log，再次审核通过时不新增记录、不改变记录时间 */
+        private boolean preserveExistingWorklog;
     }
 
     @Data

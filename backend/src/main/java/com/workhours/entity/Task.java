@@ -52,6 +52,11 @@ public class Task {
      */
     @TableField("negotiation_reopen_book_pending")
     private Boolean negotiationReopenBookPending;
+    /**
+     * 已完成任务打回时勾选「保留原入账」：下次审核通过不新增 work_log、不改 created_at，且不重复加等级分。
+     */
+    @TableField("pending_reapprove_reuse_worklog")
+    private Boolean pendingReapproveReuseWorklog;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

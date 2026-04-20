@@ -231,7 +231,7 @@ export async function reviewApproveTask(id: number) {
 
 export async function sendBackTask(
   id: number,
-  body: { reason: string; reworkDeadline?: string }
+  body: { reason: string; reworkDeadline?: string; preserveExistingWorklog?: boolean }
 ) {
   const { data } = await http.post<Task>(`/api/tasks/${id}/review/send-back`, body)
   return data
