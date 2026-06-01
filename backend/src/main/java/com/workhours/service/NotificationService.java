@@ -34,7 +34,8 @@ public class NotificationService {
             "TASK",
             "TASK_DELAY",
             "TASK_EXPIRED",
-            "TASK_DEADLINE_SOON"
+            "TASK_DEADLINE_SOON",
+            "TASK_TERMINATE_REQUEST"
     );
 
     public static final Set<String> FORUM_NOTIFICATION_TYPES = Set.of(
@@ -60,7 +61,8 @@ public class NotificationService {
             "TASK_DONE",
             "TASK_BACK",
             "TASK_EXPIRED",
-            "TASK_DEADLINE_SOON"
+            "TASK_DEADLINE_SOON",
+            "TASK_TERMINATE_RESOLVED"
     );
 
     private static Set<String> employeeTaskTabTypes() {
@@ -131,7 +133,8 @@ public class NotificationService {
                 && (ADMIN_CONSOLE_TASK_TAB_TYPES.contains(type)
                         || TASK_REF_NOTIFICATION_TYPES.contains(type)
                         || "WH_ADJUST".equals(type)
-                        || "WH_ADJUST_DENIED".equals(type))) {
+                        || "WH_ADJUST_DENIED".equals(type)
+                        || "TASK_TERMINATE_RESOLVED".equals(type))) {
             publishMyTasksStale(userId);
         }
     }

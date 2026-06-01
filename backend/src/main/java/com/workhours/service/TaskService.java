@@ -3,11 +3,16 @@ package com.workhours.service;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.workhours.common.BusinessException;
 import com.workhours.constant.Roles;
+import com.workhours.constant.TaskTerminationKind;
+import com.workhours.constant.TaskTerminationRequestStatus;
 import com.workhours.constant.TaskTimelineEventType;
 import com.workhours.constant.TaskStatus;
 import com.workhours.constant.WorkbenchPeriod;
+import com.workhours.dto.SendBackUndoSnapshot;
 import com.workhours.entity.*;
 import com.workhours.mapper.*;
 import com.workhours.util.CurrentUser;
@@ -22,6 +27,7 @@ import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,6 +51,8 @@ public class TaskService {
     private final ProjectFileMapper projectFileMapper;
     private final FileStorageService fileStorageService;
     private final TaskTimelineEventMapper taskTimelineEventMapper;
+    private final TaskTerminationRequestMapper taskTerminationRequestMapper;
+    private final ObjectMapper objectMapper;
 
     public Map<String, Object> toVo(Task t) {
         Map<String, Object> m = new HashMap<>();
@@ -80,6 +88,13 @@ public class TaskService {
         m.put("negotiationBaselineHours", resolveNegotiationBaselineHours(t));
         m.put("initialWorkHours", computeFirstWorklogHoursForTask(t.getId()));
         m.put("projectSettlementWorkHours", computeLastCompletedWorkHours(t.getProjectId()));
+        m.put(
+                "undoSendBackAvailable",
+                TaskStatus.SENT_BACK.equals(t.getStatus())
+                        && t.getSendBackUndoSnapshot() != null
+                        && !t.getSendBackUndoSnapshot().isBlank());
+        m.put("lastAdminSendBackContent", t.getLastAdminSendBackContent());
+        m.put("adminDirectCancelRemark", t.getAdminDirectCancelRemark());
         return m;
     }
 
@@ -159,6 +174,10 @@ public class TaskService {
         if (task.getPendingLogHours() != null) {
             return task.getPendingLogHours();
         }
+        BigDecimal agreed = latestConfirmedNegotiationNewHours(task.getId());
+        if (agreed != null) {
+            return agreed;
+        }
         if (task.getStdWorkHourSnapshot() != null
                 && task.getStdWorkHourSnapshot().compareTo(BigDecimal.ZERO) > 0) {
             return task.getStdWorkHourSnapshot();
@@ -182,16 +201,41 @@ public class TaskService {
     }
 
     /**
+     * 最近一条已达成（CONFIRMED）的工时协商单中的新约定小时；在 {@code pending_log_hours} 丢失时仍能与「协商中心」一致入账。
+     */
+    private BigDecimal latestConfirmedNegotiationNewHours(Long taskId) {
+        if (taskId == null) {
+            return null;
+        }
+        WorkHourAdjustment a =
+                workHourAdjustmentMapper.selectOne(
+                        new LambdaQueryWrapper<WorkHourAdjustment>()
+                                .eq(WorkHourAdjustment::getTaskId, taskId)
+                                .eq(WorkHourAdjustment::getStatus, "CONFIRMED")
+                                .orderByDesc(WorkHourAdjustment::getId)
+                                .last("LIMIT 1"));
+        if (a == null || a.getNewHours() == null || a.getNewHours().compareTo(BigDecimal.ZERO) <= 0) {
+            return null;
+        }
+        return a.getNewHours();
+    }
+
+    /**
      * 审核通过写入 work_log 的小时数：
      * <ul>
-     *   <li>已确认协商 / 打回指定的 {@code pending_log_hours} 优先；</li>
-     *   <li>否则以<strong>合同口径</strong>入账：分配时标准工时快照 &gt; 当前项目标准工时（不与起止时间派生的时长取较小值，避免填写的起止时间与标准略有偏差就少计）；</li>
+     *   <li>已确认协商写入的 {@code pending_log_hours} 优先；</li>
+     *   <li>否则取该任务最近一条已确认（CONFIRMED）工时协商单中的新约定小时（防止打回/历史数据导致 pending 被清空后仍按旧快照入账）；</li>
+     *   <li>否则以<strong>合同口径</strong>入账：分配时标准工时快照 &gt; 当前项目标准工时；</li>
      *   <li>仅当项目与快照均无有效标准工时时，再按起止时间折算；仍无效则 0.1。</li>
      * </ul>
      */
     public BigDecimal resolveHoursToBookOnApproval(Task t) {
         if (t.getPendingLogHours() != null) {
             return t.getPendingLogHours();
+        }
+        BigDecimal fromNegotiation = latestConfirmedNegotiationNewHours(t.getId());
+        if (fromNegotiation != null) {
+            return fromNegotiation;
         }
         if (t.getStdWorkHourSnapshot() != null
                 && t.getStdWorkHourSnapshot().compareTo(BigDecimal.ZERO) > 0) {
@@ -227,6 +271,7 @@ public class TaskService {
         m.remove("projectId");
         m.remove("assigneeId");
         m.remove("assigneeName");
+        m.remove("lastAdminSendBackContent");
         m.put("employeeTaskSeq", employeeTaskSeq(t));
         return m;
     }
@@ -268,13 +313,41 @@ public class TaskService {
         m.put("draftTaskAttachments", drafts);
         m.put("taskAttachments", List.of());
         m.put("timeline", timelineToVoList(t.getId()));
+        TaskTerminationRequest pend = getPendingTerminationForTask(t.getId());
+        if (pend != null) {
+            m.put("pendingTerminationRequest", taskTerminationRequestToMap(pend));
+        }
         return m;
+    }
+
+    /**
+     * 将时间线事件类型规范为可写入库表的短串：旧 JAR 曾写入 34 字符的 {@code ADMIN_AGREE_EMPLOYEE_REFUSE_REWORK}，超出 {@code VARCHAR(32)}。
+     */
+    private static String normalizeTimelineEventTypeForStorage(String eventType) {
+        if (eventType == null) {
+            return null;
+        }
+        if ("ADMIN_AGREE_EMPLOYEE_REFUSE_REWORK".equals(eventType)) {
+            return TaskTimelineEventType.ADMIN_AGREE_EMPLOYEE_REFUSE_REWORK;
+        }
+        return eventType;
+    }
+
+    /** 与 {@link TaskTimelineEventType#EVENT_TYPE_DB_MAX_LEN} 一致；防异常长串。 */
+    private static String safeEventTypeForInsert(String t) {
+        if (t == null) {
+            return null;
+        }
+        if (t.length() > TaskTimelineEventType.EVENT_TYPE_DB_MAX_LEN) {
+            return t.substring(0, TaskTimelineEventType.EVENT_TYPE_DB_MAX_LEN);
+        }
+        return t;
     }
 
     private Long appendTimeline(Long taskId, String eventType, String contentHtml, Integer reworkRound) {
         TaskTimelineEvent e = new TaskTimelineEvent();
         e.setTaskId(taskId);
-        e.setEventType(eventType);
+        e.setEventType(safeEventTypeForInsert(normalizeTimelineEventTypeForStorage(eventType)));
         e.setContentHtml(contentHtml);
         e.setReworkRound(reworkRound);
         e.setCreatedAt(LocalDateTime.now());
@@ -648,11 +721,50 @@ public class TaskService {
         throw new BusinessException("无权查看该任务");
     }
 
+    /**
+     * 仅待接收：物理删除；已接收须走删除申请。
+     */
     @Transactional
     public void delete(Long id) {
         assertAdmin();
         Task toDelete = get(id);
+        if (!TaskStatus.PENDING_ACCEPT.equals(toDelete.getStatus())) {
+            throw new BusinessException("非待接收任务请发起删除申请，由负责人同意后再删除");
+        }
+        physicalDeleteTask(id);
+    }
+
+    /**
+     * 待接收：直接撤为已取消；可选备注、不通知、不入时间线。
+     * 已接收：请使用 {@link #createTerminationRequest(Long, String, String)} 申请撤销。
+     */
+    @Transactional
+    public Task withdrawByAdmin(Long id, String directCancelRemark) {
+        assertAdmin();
+        Task t = get(id);
+        if (!TaskStatus.PENDING_ACCEPT.equals(t.getStatus())) {
+            throw new BusinessException("非待接收任务请使用申请撤销，等待负责人同意");
+        }
+        if (TaskStatus.CANCELLED.equals(t.getStatus())) {
+            throw new BusinessException("任务已取消");
+        }
+        t.setStatus(TaskStatus.CANCELLED);
+        if (directCancelRemark != null && !directCancelRemark.isBlank()) {
+            t.setAdminDirectCancelRemark(directCancelRemark.trim());
+        }
+        taskMapper.updateById(t);
+        return t;
+    }
+
+    /** 物理删除任务行及级联数据（通知由调用方或本方法内处理） */
+    @Transactional
+    public void physicalDeleteTask(Long id) {
+        Task toDelete = taskMapper.selectById(id);
+        if (toDelete == null) {
+            return;
+        }
         notificationService.publishMyTasksStale(toDelete.getUserId());
+        notificationService.deleteByRefIdAndType(id, "TASK_TERMINATE_REQUEST");
         workHourAdjustmentMapper.delete(new LambdaQueryWrapper<WorkHourAdjustment>().eq(WorkHourAdjustment::getTaskId, id));
         workLogMapper.delete(new LambdaQueryWrapper<WorkLog>().eq(WorkLog::getTaskId, id));
         taskFileMapper.delete(new LambdaQueryWrapper<TaskFile>().eq(TaskFile::getTaskId, id));
@@ -660,26 +772,230 @@ public class TaskService {
         taskMapper.deleteById(id);
     }
 
-    /** 管理员撤回：任务标记为已取消，并通知负责人 */
+    public Map<Long, TaskTerminationRequest> findPendingTerminationByTaskIds(Collection<Long> taskIds) {
+        if (taskIds == null || taskIds.isEmpty()) {
+            return Map.of();
+        }
+        List<TaskTerminationRequest> list =
+                taskTerminationRequestMapper.selectList(
+                        new LambdaQueryWrapper<TaskTerminationRequest>()
+                                .in(TaskTerminationRequest::getTaskId, taskIds)
+                                .eq(TaskTerminationRequest::getStatus, TaskTerminationRequestStatus.PENDING));
+        Map<Long, TaskTerminationRequest> m = new HashMap<>();
+        for (TaskTerminationRequest r : list) {
+            m.putIfAbsent(r.getTaskId(), r);
+        }
+        return m;
+    }
+
+    public void addPendingTerminationToVo(Map<String, Object> m, Long taskId, Map<Long, TaskTerminationRequest> pendingByTask) {
+        if (m == null || taskId == null || pendingByTask == null) {
+            return;
+        }
+        TaskTerminationRequest r = pendingByTask.get(taskId);
+        if (r != null) {
+            m.put("pendingTerminationRequest", taskTerminationRequestToMap(r));
+        }
+    }
+
+    public Map<String, Object> taskTerminationRequestToMap(TaskTerminationRequest r) {
+        Map<String, Object> o = new HashMap<>();
+        o.put("id", r.getId());
+        o.put("taskId", r.getTaskId());
+        o.put("kind", r.getKind());
+        o.put("status", r.getStatus());
+        o.put("createdAt", r.getCreatedAt());
+        o.put("adminReason", r.getAdminReason());
+        return o;
+    }
+
+    public TaskTerminationRequest getPendingTerminationForTask(long taskId) {
+        return taskTerminationRequestMapper.selectOne(
+                new LambdaQueryWrapper<TaskTerminationRequest>()
+                        .eq(TaskTerminationRequest::getTaskId, taskId)
+                        .eq(TaskTerminationRequest::getStatus, TaskTerminationRequestStatus.PENDING)
+                        .last("LIMIT 1"));
+    }
+
+    private static String formatDateTimeIso(LocalDateTime t) {
+        if (t == null) {
+            return "—";
+        }
+        return t.toString().replace('T', ' ');
+    }
+
     @Transactional
-    public Task withdrawByAdmin(Long id) {
+    public TaskTerminationRequest createTerminationRequest(Long taskId, String kind, String adminReasonHtml) {
         assertAdmin();
-        Task t = get(id);
-        if (TaskStatus.COMPLETED.equals(t.getStatus())) {
-            throw new BusinessException("已完成任务不可撤回");
+        if (adminReasonHtml == null || adminReasonHtml.isBlank()) {
+            throw new BusinessException("请填写申请理由");
         }
-        if (TaskStatus.CANCELLED.equals(t.getStatus())) {
-            throw new BusinessException("任务已取消");
+        if (!TaskTerminationKind.WITHDRAW.equals(kind) && !TaskTerminationKind.DELETE.equals(kind)) {
+            throw new BusinessException("无效的申请类型");
         }
-        t.setStatus(TaskStatus.CANCELLED);
-        taskMapper.updateById(t);
+        Task t = get(taskId);
+        if (TaskStatus.PENDING_ACCEPT.equals(t.getStatus())) {
+            throw new BusinessException("待接收任务请使用直接撤销或删除，无需向负责人申请");
+        }
+        long pending =
+                taskTerminationRequestMapper.selectCount(
+                        new LambdaQueryWrapper<TaskTerminationRequest>()
+                                .eq(TaskTerminationRequest::getTaskId, taskId)
+                                .eq(TaskTerminationRequest::getStatus, TaskTerminationRequestStatus.PENDING));
+        if (pending > 0) {
+            throw new BusinessException("该任务已有待处理的撤销/删除申请");
+        }
+        if (TaskTerminationKind.WITHDRAW.equals(kind)) {
+            if (TaskStatus.COMPLETED.equals(t.getStatus())
+                    || TaskStatus.CANCELLED.equals(t.getStatus())
+                    || TaskStatus.EXPIRED.equals(t.getStatus())) {
+                throw new BusinessException("当前状态不可申请撤销");
+            }
+        }
+        Project p = projectMapper.selectById(t.getProjectId());
+        TaskTerminationRequest r = new TaskTerminationRequest();
+        r.setTaskId(taskId);
+        r.setKind(kind);
+        r.setStatus(TaskTerminationRequestStatus.PENDING);
+        r.setAdminId(CurrentUser.id());
+        r.setAdminReason(adminReasonHtml);
+        r.setAssigneeId(t.getUserId());
+        r.setTaskTitleSnapshot(t.getTitle());
+        r.setProjectIdSnapshot(t.getProjectId());
+        r.setProjectTitleSnapshot(p != null ? p.getTitle() : null);
+        r.setCreatedAt(LocalDateTime.now());
+        taskTerminationRequestMapper.insert(r);
+        int rrSnap = t.getReworkRound() == null ? 0 : t.getReworkRound();
+        String kindLabel = TaskTerminationKind.DELETE.equals(kind) ? "删除任务" : "撤销任务（改为已取消）";
+        String html =
+                "<p><strong>管理员申请："
+                        + kindLabel
+                        + "</strong></p><p>申请时间："
+                        + formatDateTimeIso(r.getCreatedAt())
+                        + "</p><div>"
+                        + adminReasonHtml
+                        + "</div>";
+        appendTimeline(taskId, TaskTimelineEventType.ADMIN_TERMINATION_REQUEST, html, rrSnap);
+        String titleN = TaskTerminationKind.DELETE.equals(kind) ? "请审批：任务删除申请" : "请审批：任务撤销申请";
         notificationService.notifyUser(
                 t.getUserId(),
-                "任务已撤回",
-                "管理员已撤回任务：" + t.getTitle(),
-                "TASK_WITHDRAWN",
+                titleN,
+                "管理员已提交申请，请打开任务处理：" + (t.getTitle() != null ? t.getTitle() : ("任务#" + t.getId())),
+                "TASK_TERMINATE_REQUEST",
                 t.getId());
-        return t;
+        return r;
+    }
+
+    /**
+     * 负责人对撤销/删除申请的审批。
+     *
+     * @return 若任务已物理删除则返回空 Map；否则含 task 的 VO 字段
+     */
+    @Transactional
+    public Map<String, Object> respondToTerminationRequest(Long requestId, Long userId, boolean approve, String rejectReasonHtml) {
+        User viewer = userMapper.selectById(userId);
+        if (viewer == null || !Roles.USER.equals(viewer.getRole())) {
+            throw new BusinessException("仅负责人可处理");
+        }
+        TaskTerminationRequest req = taskTerminationRequestMapper.selectById(requestId);
+        if (req == null) {
+            throw new BusinessException("申请不存在");
+        }
+        if (!TaskTerminationRequestStatus.PENDING.equals(req.getStatus())) {
+            throw new BusinessException("该申请已处理");
+        }
+        if (!req.getAssigneeId().equals(userId)) {
+            throw new BusinessException("非您名下的任务申请");
+        }
+        Task t = get(req.getTaskId());
+        int rr = t.getReworkRound() == null ? 0 : t.getReworkRound();
+        if (!approve) {
+            if (rejectReasonHtml == null || rejectReasonHtml.isBlank()) {
+                throw new BusinessException("请填写拒绝原因");
+            }
+            req.setStatus(TaskTerminationRequestStatus.REJECTED);
+            req.setResolvedAt(LocalDateTime.now());
+            req.setAssigneeResponseReason(rejectReasonHtml);
+            taskTerminationRequestMapper.updateById(req);
+            String decHtml =
+                    "<p><strong>负责人已拒绝</strong>该申请</p><p>处理时间："
+                            + formatDateTimeIso(req.getResolvedAt())
+                            + "</p><p>拒绝原因：</p><div>"
+                            + rejectReasonHtml
+                            + "</div>";
+            appendTimeline(t.getId(), TaskTimelineEventType.EMPLOYEE_TERMINATION_DECISION, decHtml, rr);
+            notificationService.deleteByRefIdAndType(t.getId(), "TASK_TERMINATE_REQUEST");
+            notificationService.notifyAllAdmins(
+                    "负责人已拒绝撤销/删除申请",
+                    "任务 #"
+                            + t.getId()
+                            + " "
+                            + (t.getTitle() != null ? t.getTitle() : "")
+                            + " — 已拒绝，任务保留",
+                    "TASK_TERMINATE_RESOLVED",
+                    t.getId());
+            notificationService.publishMyTasksStale(userId);
+            Map<String, Object> out = new HashMap<>();
+            out.put("task", toEmployeeDetailVo(t));
+            out.put("deleted", false);
+            return out;
+        }
+        req.setStatus(TaskTerminationRequestStatus.APPROVED);
+        req.setResolvedAt(LocalDateTime.now());
+        if (TaskTerminationKind.WITHDRAW.equals(req.getKind())) {
+            if (TaskStatus.COMPLETED.equals(t.getStatus())
+                    || TaskStatus.CANCELLED.equals(t.getStatus())
+                    || TaskStatus.EXPIRED.equals(t.getStatus())) {
+                throw new BusinessException("当前状态无法完成撤销");
+            }
+            t.setStatus(TaskStatus.CANCELLED);
+            taskMapper.updateById(t);
+            taskTerminationRequestMapper.updateById(req);
+            String decHtml =
+                    "<p><strong>负责人已同意</strong>撤销申请，任务已取消</p><p>处理时间："
+                            + formatDateTimeIso(req.getResolvedAt())
+                            + "</p>";
+            appendTimeline(t.getId(), TaskTimelineEventType.EMPLOYEE_TERMINATION_DECISION, decHtml, rr);
+            notificationService.deleteByRefIdAndType(t.getId(), "TASK_TERMINATE_REQUEST");
+            notificationService.notifyAllAdmins(
+                    "负责人已同意撤销任务",
+                    "任务已取消："
+                            + (t.getTitle() != null ? t.getTitle() : ("#" + t.getId())),
+                    "TASK_TERMINATE_RESOLVED",
+                    t.getId());
+            notificationService.notifyUser(
+                    t.getUserId(),
+                    "任务已按审批撤销",
+                    "任务已取消：" + (t.getTitle() != null ? t.getTitle() : ("#" + t.getId())),
+                    "TASK_WITHDRAWN",
+                    t.getId());
+            notificationService.publishMyTasksStale(userId);
+            Map<String, Object> out = new HashMap<>();
+            out.put("task", toEmployeeDetailVo(t));
+            out.put("deleted", false);
+            return out;
+        }
+        if (!TaskTerminationKind.DELETE.equals(req.getKind())) {
+            throw new BusinessException("无效的申请类型");
+        }
+        Long tid = t.getId();
+        req.setTaskDeletedAt(LocalDateTime.now());
+        taskTerminationRequestMapper.updateById(req);
+        notificationService.deleteByRefIdAndType(tid, "TASK_TERMINATE_REQUEST");
+        physicalDeleteTask(tid);
+        notificationService.notifyAllAdmins(
+                "负责人已同意删除任务",
+                "任务 #"
+                        + tid
+                        + " "
+                        + (req.getTaskTitleSnapshot() != null ? req.getTaskTitleSnapshot() : "")
+                        + " 已物理删除（审计已保留）",
+                "TASK_TERMINATE_RESOLVED",
+                tid);
+        Map<String, Object> out = new HashMap<>();
+        out.put("deleted", true);
+        out.put("taskId", tid);
+        return out;
     }
 
     /** 管理员向负责人重发提醒（不改变状态） */
@@ -782,42 +1098,85 @@ public class TaskService {
         return t;
     }
 
+    /**
+     * 审批员工对「待接受」或「已打回」的不接受申请。打回后（返工轮次 &gt; 0）：<br>
+     * 同意 = 将任务恢复至<strong>该次打回前</strong>状态（同撤销打回逻辑）；<br>
+     * 拒绝 = 任务回到「已打回」，可传 {@code usePreviousSendBackMessage} 沿用上次打回说明或 {@code sendBackMessageHtml} 作新打回说明。
+     */
     @Transactional
-    public Task approveEmployeeReject(Long taskId, boolean approve) {
+    public Task approveEmployeeReject(
+            Long taskId, boolean approve, Boolean usePreviousSendBackMessage, String sendBackMessageHtml) {
         assertAdmin();
         Task t = get(taskId);
         if (!TaskStatus.REJECT_PENDING.equals(t.getStatus())) {
             throw new BusinessException("状态不正确");
         }
         boolean fromRework = t.getReworkRound() != null && t.getReworkRound() > 0;
-        if (approve) {
-            t.setStatus(TaskStatus.CANCELLED);
-        } else if (fromRework) {
-            /* 打回后员工申请「不接受」被管理员拒绝：回到进行中，便于直接继续交付与再次提交 */
-            t.setStatus(TaskStatus.IN_PROGRESS);
-            t.setRejectReason(null);
-            if (t.getStartTime() == null) {
-                t.setStartTime(LocalDateTime.now());
+        if (fromRework && approve) {
+            String raw = t.getSendBackUndoSnapshot();
+            if (raw == null || raw.isBlank()) {
+                throw new BusinessException("无法恢复打回前状态：快照数据已缺失，请联系技术人员");
             }
+            applyRestoredStateFromSendBackJson(t, taskId, raw);
+            taskMapper.updateById(t);
+            notificationService.deleteByRefIdAndType(taskId, "TASK_BACK");
+            notificationService.deleteByRefIdAndType(taskId, "TASK_REJECT");
+            notificationService.publishNotificationBellRefresh(t.getUserId());
+            notificationService.publishMyTasksStale(t.getUserId());
+            if (TaskStatus.COMPLETED.equals(t.getStatus())) {
+                refreshProjectLastCompletedWorkHours(t.getProjectId());
+            }
+            notificationService.notifyUser(
+                    t.getUserId(),
+                    "驳回审批结果",
+                    "管理员已同意您的申请，任务已恢复至打回前状态。",
+                    "TASK",
+                    t.getId());
+            return t;
+        }
+        if (fromRework) {
+            boolean usePrev = Boolean.TRUE.equals(usePreviousSendBackMessage);
+            if (usePrev) {
+                String last = t.getLastAdminSendBackContent();
+                if (last == null || last.isBlank()) {
+                    throw new BusinessException("无上次打回说明存档，请取消勾选并填写新的打回说明，或先由管理员对任务重新打回一次以生成存档。");
+                }
+                t.setRejectReason(last);
+            } else {
+                if (sendBackMessageHtml == null || !hasMeaningfulDeliveryText(sendBackMessageHtml)) {
+                    throw new BusinessException("请填写打回说明，或勾选「按上次打回说明」。");
+                }
+                t.setRejectReason(sendBackMessageHtml);
+                t.setLastAdminSendBackContent(sendBackMessageHtml);
+            }
+            t.setStatus(TaskStatus.SENT_BACK);
             int rrSnap = t.getReworkRound() == null ? 0 : t.getReworkRound();
             String pend =
                     t.getPendingLogHours() != null
-                            ? "<p>管理员未同意您「不接受当前打回安排」的申请，任务继续进行中；请按打回说明完成交付后可再次提交审核。审核通过时将按已约定的 "
+                            ? "<p>管理员未同意您「不接受当前打回安排」的申请，任务仍<strong>为已打回</strong>。请按打回说明继续完成；审核通过后将按已约定的 "
                                     + t.getPendingLogHours().stripTrailingZeros().toPlainString()
                                     + " 小时计入工时。</p>"
-                            : "<p>管理员未同意您「不接受当前打回安排」的申请，任务继续进行中；请按打回说明完成交付后可再次提交审核。</p>";
+                            : "<p>管理员未同意您「不接受当前打回安排」的申请，任务仍<strong>为已打回</strong>。请按打回说明继续完成并提交审核。</p>";
             appendTimeline(taskId, TaskTimelineEventType.ADMIN_DENY_EMPLOYEE_REJECT, pend, rrSnap);
+            taskMapper.updateById(t);
+            notificationService.deleteByRefIdAndType(taskId, "TASK_REJECT");
+            notificationService.notifyUser(
+                    t.getUserId(),
+                    "任务仍按打回处理",
+                    "管理员未同意您的不接受打回申请，请按当前打回说明继续返工。",
+                    "TASK_BACK",
+                    t.getId());
+            notificationService.publishMyTasksStale(t.getUserId());
+            return t;
+        }
+        if (approve) {
+            t.setStatus(TaskStatus.CANCELLED);
         } else {
             t.setStatus(TaskStatus.PENDING_ACCEPT);
             t.setRejectReason(null);
         }
         taskMapper.updateById(t);
-        String tail =
-                approve
-                        ? "任务已取消"
-                        : (fromRework
-                                ? "管理员未同意本次申请，任务已回到「进行中」，请继续处理并提交审核"
-                                : "请重新处理任务");
+        String tail = approve ? "任务已取消" : "请重新处理任务";
         notificationService.notifyUser(t.getUserId(), "驳回审批结果", tail, "TASK", t.getId());
         return t;
     }
@@ -913,6 +1272,7 @@ public class TaskService {
         if (!TaskStatus.SENT_BACK.equals(t.getStatus())) {
             throw new BusinessException("仅打回状态可继续");
         }
+        t.setSendBackUndoSnapshot(null);
         t.setStatus(TaskStatus.IN_PROGRESS);
         t.setStartTime(LocalDateTime.now());
         t.setDeliveryContent(null);
@@ -1038,7 +1398,6 @@ public class TaskService {
         }
         t.setStatus(TaskStatus.IN_PROGRESS);
         t.setEndTime(null);
-        t.setPendingLogHours(null);
         taskMapper.updateById(t);
         notificationService.deleteByRefIdAndType(taskId, "TASK_REVIEW");
         notificationService.publishMyTasksStale(uid);
@@ -1094,6 +1453,10 @@ public class TaskService {
             if (last == null) {
                 throw new BusinessException("未找到已入账工时记录，无法完成审核。请取消「保留原入账」后重试或联系管理员。");
             }
+            /* 与「不撤销记录、不新增记录」一致：只保留原 work_log 主键与 created_at；小时数与审核/协商中心一致，不因打回而锁死旧值 */
+            BigDecimal hours = resolveHoursToBookOnApproval(t);
+            last.setActualHours(hours);
+            workLogMapper.updateById(last);
             t.setPendingReapproveReuseWorklog(false);
             t.setPendingLogHours(null);
             t.setStatus(TaskStatus.COMPLETED);
@@ -1101,14 +1464,14 @@ public class TaskService {
             notificationService.notifyUser(
                     t.getUserId(),
                     "任务已通过",
-                    "任务已完成；本次沿用原工时入账记录（记录时间不变）。",
+                    "任务已完成；已保持原「记录时间」，入账小时数按当前约定/工时协商执行。",
                     "TASK_DONE",
                     t.getId());
             int rrReuse = t.getReworkRound() == null ? 0 : t.getReworkRound();
             appendTimeline(
                     taskId,
                     TaskTimelineEventType.ADMIN_APPROVE,
-                    "<p>管理员审核通过；沿用原工时入账记录（记录时间不变）。</p>",
+                    "<p>管理员审核通过；已保持原记录时间，入账小时数已按当前约定/工时协商更新，未另增一条工时记录。</p>",
                     rrReuse);
             refreshProjectLastCompletedWorkHours(t.getProjectId());
             return t;
@@ -1186,7 +1549,9 @@ public class TaskService {
     /**
      * 从「待审核」打回：照常进入已打回。
      * 从「已完成」打回：默认撤销最近一次审核通过产生的工时记录并扣回 5 分；若 {@code preserveExistingWorklog} 为 true
-     * 则保留 work_log，并置 {@link Task#getPendingReapproveReuseWorklog()}，待再次审核通过时不新增记录、不重复加分。
+     * 则保留同一条 work_log 及 {@code created_at}（「记录时间」不新生成），并置 {@link Task#getPendingReapproveReuseWorklog()}；
+     * 待再次审核通过时<strong>不另插入</strong>新记录、不重复加分，但会按
+     * {@link #resolveHoursToBookOnApproval(com.workhours.entity.Task)} 回写该条 {@code actual_hours}（以工时协商/待入账约定为准）。
      */
     @Transactional
     public Task sendBack(Long taskId, String reason, LocalDateTime reworkDeadline, boolean preserveExistingWorklog) {
@@ -1207,6 +1572,9 @@ public class TaskService {
             if (wlCount == null || wlCount == 0) {
                 throw new BusinessException("该任务尚无已入账工时，无法保留原记录，请取消勾选后重试。");
             }
+        }
+        t.setSendBackUndoSnapshot(serializeSendBackUndoSnapshot(t, fromCompleted, keepLog));
+        if (keepLog) {
             t.setPendingReapproveReuseWorklog(true);
         } else {
             if (fromCompleted) {
@@ -1216,6 +1584,7 @@ public class TaskService {
         }
         t.setStatus(TaskStatus.SENT_BACK);
         t.setRejectReason(reason);
+        t.setLastAdminSendBackContent(reason);
         LocalDateTime rd = reworkDeadline != null ? reworkDeadline : LocalDateTime.now().plusDays(7);
         t.setReworkDeadline(rd);
         /* 与返工截止对齐：此后「提交截止」即员工须在此时间前重新提交，避免仍按旧截止被自动判过期 */
@@ -1226,13 +1595,26 @@ public class TaskService {
         t.setReworkRound(rr);
         t.setDeliveryContent(null);
         t.setPendingDelayMinutes(null);
-        t.setPendingLogHours(null);
+        /* 保留 pending_log_hours：已协商的「下次审核入账小时」不因打回而作废，避免仍按分配快照少计 */
         t.setNegotiationReopenBookPending(false);
+        String undoSnapJson = t.getSendBackUndoSnapshot();
         taskMapper.updateById(t);
+        /*
+         * 打回前快照必须落库。此处无条件再写一次，原因：① 部分环境下 updateById 对 MEDIUMTEXT 列不稳定；
+         * ② 同一会话内用 get 读回做校验时，可能命中 MyBatis 一级缓存，误判「已持久化」而跳过补写，导致
+         * send_back_undo_snapshot 实际仍为空、管理端不显示「撤销打回」。
+         */
+        if (undoSnapJson != null && !undoSnapJson.isBlank()) {
+            taskMapper.update(
+                    null,
+                    new LambdaUpdateWrapper<Task>()
+                            .set(Task::getSendBackUndoSnapshot, undoSnapJson)
+                            .eq(Task::getId, taskId));
+        }
         appendTimeline(taskId, TaskTimelineEventType.ADMIN_SEND_BACK, reason != null ? reason : "", rr);
         String backBody =
                 keepLog
-                        ? "管理员将已完成的任务打回，请按新要求返工。原工时入账记录保留，修复通过后不新增工时记录、记录时间不变。"
+                        ? "管理员将已完成的任务打回，请按新要求返工。原工时记录未撤销，通过审核时仅保持原「记录时间」、不另增一条；入账小时数将按当时约定/工时协商执行。"
                         : fromCompleted
                                 ? "管理员将已完成的任务打回，请按新要求返工；原计入工时已撤销。后续入账工时请以工时协商中心约定为准。"
                                 : "管理员已打回任务，请按新要求返工。后续入账工时请以工时协商中心约定为准。";
@@ -1243,6 +1625,132 @@ public class TaskService {
                 "TASK_BACK",
                 t.getId());
         refreshProjectLastCompletedWorkHours(t.getProjectId());
+        return t;
+    }
+
+    private String serializeSendBackUndoSnapshot(Task t, boolean fromCompleted, boolean keepLog) {
+        SendBackUndoSnapshot snap = new SendBackUndoSnapshot();
+        snap.setPreviousStatus(t.getStatus());
+        snap.setSubmitDeadline(t.getSubmitDeadline());
+        snap.setReworkDeadline(t.getReworkDeadline());
+        snap.setStartTime(t.getStartTime());
+        snap.setEndTime(t.getEndTime());
+        snap.setReworkRound(t.getReworkRound());
+        snap.setRejectReason(t.getRejectReason());
+        snap.setDeliveryContent(t.getDeliveryContent());
+        snap.setPendingDelayMinutes(t.getPendingDelayMinutes());
+        snap.setPendingLogHours(t.getPendingLogHours());
+        snap.setNegotiationReopenBookPending(t.getNegotiationReopenBookPending());
+        snap.setPendingReapproveReuseWorklog(t.getPendingReapproveReuseWorklog());
+        snap.setDeadlineRemindSent(t.getDeadlineRemindSent());
+        boolean deduct = fromCompleted && !keepLog;
+        snap.setScoreWasDeducted(deduct);
+        if (deduct) {
+            WorkLog last =
+                    workLogMapper.selectOne(
+                            new LambdaQueryWrapper<WorkLog>()
+                                    .eq(WorkLog::getTaskId, t.getId())
+                                    .orderByDesc(WorkLog::getId)
+                                    .last("LIMIT 1"));
+            if (last != null) {
+                SendBackUndoSnapshot.RevokedWorkLogPayload p = new SendBackUndoSnapshot.RevokedWorkLogPayload();
+                p.setUserId(last.getUserId());
+                p.setActualHours(last.getActualHours());
+                p.setIsRework(last.getIsRework());
+                p.setRemark(last.getRemark());
+                p.setCreatedAt(last.getCreatedAt());
+                snap.setRevokedWorkLog(p);
+            }
+        }
+        try {
+            return objectMapper.writeValueAsString(snap);
+        } catch (JsonProcessingException e) {
+            throw new BusinessException("无法保存撤销打回所需数据");
+        }
+    }
+
+    /**
+     * 将 {@code send_back_undo_snapshot} 应用到任务实体（恢复为打回前：工时/等级分/各字段），并清空快照与「上次打回说明」缓存。
+     */
+    private void applyRestoredStateFromSendBackJson(Task t, long taskId, String raw) {
+        if (raw == null || raw.isBlank()) {
+            throw new BusinessException("当前没有可撤销的打回记录");
+        }
+        SendBackUndoSnapshot snap;
+        try {
+            snap = objectMapper.readValue(raw, SendBackUndoSnapshot.class);
+        } catch (JsonProcessingException e) {
+            throw new BusinessException("撤销数据已损坏，无法恢复");
+        }
+        if (!TaskStatus.COMPLETED.equals(snap.getPreviousStatus())
+                && !TaskStatus.PENDING_REVIEW.equals(snap.getPreviousStatus())) {
+            throw new BusinessException("撤销数据无效");
+        }
+        if (snap.getRevokedWorkLog() != null) {
+            SendBackUndoSnapshot.RevokedWorkLogPayload p = snap.getRevokedWorkLog();
+            WorkLog wl = new WorkLog();
+            wl.setTaskId(taskId);
+            wl.setUserId(p.getUserId());
+            wl.setActualHours(p.getActualHours());
+            wl.setIsRework(p.getIsRework());
+            wl.setRemark(p.getRemark());
+            wl.setCreatedAt(p.getCreatedAt());
+            workLogMapper.insert(wl);
+        }
+        if (snap.isScoreWasDeducted()) {
+            User u = userMapper.selectById(t.getUserId());
+            if (u != null) {
+                int s = u.getLevelScore() == null ? 0 : u.getLevelScore();
+                u.setLevelScore(Math.min(100, s + 5));
+                userMapper.updateById(u);
+            }
+        }
+        t.setStatus(snap.getPreviousStatus());
+        t.setSubmitDeadline(snap.getSubmitDeadline());
+        t.setReworkDeadline(snap.getReworkDeadline());
+        t.setStartTime(snap.getStartTime());
+        t.setEndTime(snap.getEndTime());
+        t.setReworkRound(snap.getReworkRound());
+        t.setRejectReason(snap.getRejectReason());
+        t.setDeliveryContent(snap.getDeliveryContent());
+        t.setPendingDelayMinutes(snap.getPendingDelayMinutes());
+        t.setPendingLogHours(snap.getPendingLogHours());
+        t.setNegotiationReopenBookPending(Boolean.TRUE.equals(snap.getNegotiationReopenBookPending()));
+        t.setPendingReapproveReuseWorklog(Boolean.TRUE.equals(snap.getPendingReapproveReuseWorklog()));
+        t.setDeadlineRemindSent(Boolean.TRUE.equals(snap.getDeadlineRemindSent()));
+        t.setSendBackUndoSnapshot(null);
+        t.setLastAdminSendBackContent(null);
+    }
+
+    /**
+     * 管理员撤销最近一次打回：恢复任务与（若曾删除）工时记录、等级分，删除员工 TASK_BACK 通知。
+     * 仅当仍为 {@link TaskStatus#SENT_BACK} 且存在快照；员工已「继续返工」则快照已清空，不可撤销。
+     */
+    @Transactional
+    public Task undoSendBack(Long taskId) {
+        assertAdmin();
+        Task t = get(taskId);
+        if (!TaskStatus.SENT_BACK.equals(t.getStatus())) {
+            throw new BusinessException("仅已打回状态可撤销打回");
+        }
+        String raw = t.getSendBackUndoSnapshot();
+        if (raw == null || raw.isBlank()) {
+            throw new BusinessException("当前没有可撤销的打回记录");
+        }
+        applyRestoredStateFromSendBackJson(t, taskId, raw);
+        taskMapper.updateById(t);
+        notificationService.deleteByRefIdAndType(taskId, "TASK_BACK");
+        notificationService.publishNotificationBellRefresh(t.getUserId());
+        notificationService.publishMyTasksStale(t.getUserId());
+        if (TaskStatus.COMPLETED.equals(t.getStatus())) {
+            refreshProjectLastCompletedWorkHours(t.getProjectId());
+        }
+        int rrSnap = t.getReworkRound() == null ? 0 : t.getReworkRound();
+        appendTimeline(
+                taskId,
+                TaskTimelineEventType.ADMIN_UNDO_SEND_BACK,
+                "<p>管理员已撤销本次打回，任务状态已恢复至打回前。</p>",
+                rrSnap);
         return t;
     }
 
@@ -1353,8 +1861,11 @@ public class TaskService {
             if (eff == null || !eff.isBefore(now)) {
                 continue;
             }
-            t.setStatus(TaskStatus.EXPIRED);
-            taskMapper.updateById(t);
+            taskMapper.update(
+                    null,
+                    new LambdaUpdateWrapper<Task>()
+                            .set(Task::getStatus, TaskStatus.EXPIRED)
+                            .eq(Task::getId, t.getId()));
             notificationService.notifyUser(
                     t.getUserId(),
                     "任务已过期",
@@ -1652,8 +2163,11 @@ public class TaskService {
                         .le(Task::getSubmitDeadline, within)
                         .and(w -> w.isNull(Task::getDeadlineRemindSent).or().eq(Task::getDeadlineRemindSent, false)));
         for (Task t : list) {
-            t.setDeadlineRemindSent(true);
-            taskMapper.updateById(t);
+            taskMapper.update(
+                    null,
+                    new LambdaUpdateWrapper<Task>()
+                            .set(Task::getDeadlineRemindSent, true)
+                            .eq(Task::getId, t.getId()));
             notificationService.notifyUser(
                     t.getUserId(),
                     "任务即将截止",

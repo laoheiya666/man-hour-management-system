@@ -91,16 +91,39 @@ CREATE TABLE IF NOT EXISTS tasks (
   pending_log_hours DECIMAL(10,2) DEFAULT NULL COMMENT '打回时可指定：下次审核通过时按此工时计入',
   negotiation_reopen_book_pending TINYINT(1) NOT NULL DEFAULT 0 COMMENT '协商重开：下次审核通过更新原完工记录',
   pending_reapprove_reuse_worklog TINYINT(1) NOT NULL DEFAULT 0 COMMENT '保留原入账打回：下次审核通过复用原 work_log',
+  send_back_undo_snapshot MEDIUMTEXT DEFAULT NULL COMMENT '打回前任务状态JSON，用于撤销打回',
+  last_admin_send_back_content MEDIUMTEXT DEFAULT NULL COMMENT '管理员最近一次打回说明，与员工申请不接受说明分离',
+  admin_direct_cancel_remark MEDIUMTEXT DEFAULT NULL COMMENT '待接受阶段管理员直撤时可选备注，用于列表展示',
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_task_proj FOREIGN KEY (project_id) REFERENCES projects(id),
   CONSTRAINT fk_task_user FOREIGN KEY (user_id) REFERENCES users(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- 已接收后管理员申请撤销/删除；负责人审批；任务行删除后本表仍作审计用（不建 tasks 外键级联删）
+CREATE TABLE IF NOT EXISTS task_termination_requests (
+  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+  task_id BIGINT NOT NULL,
+  kind VARCHAR(16) NOT NULL COMMENT 'WITHDRAW, DELETE',
+  status VARCHAR(16) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING, APPROVED, REJECTED',
+  admin_id BIGINT NOT NULL,
+  admin_reason MEDIUMTEXT NOT NULL,
+  assignee_id BIGINT NOT NULL,
+  assignee_response_reason MEDIUMTEXT DEFAULT NULL,
+  task_title_snapshot VARCHAR(255) DEFAULT NULL,
+  project_id_snapshot BIGINT DEFAULT NULL,
+  project_title_snapshot VARCHAR(255) DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  resolved_at DATETIME DEFAULT NULL,
+  task_deleted_at DATETIME DEFAULT NULL COMMENT 'DELETE 且负责人同意后物理删除完成时间',
+  KEY idx_ttr_task (task_id),
+  KEY idx_ttr_status (status)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 CREATE TABLE IF NOT EXISTS task_timeline_events (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   task_id BIGINT NOT NULL,
-  event_type VARCHAR(32) NOT NULL COMMENT 'DELIVERY_SUBMIT,ADMIN_SEND_BACK,ADMIN_APPROVE,EMPLOYEE_RESUME',
+  event_type VARCHAR(128) NOT NULL COMMENT '见 TaskTimelineEventType 常量',
   content_html MEDIUMTEXT,
   rework_round INT DEFAULT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

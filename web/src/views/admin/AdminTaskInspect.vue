@@ -73,6 +73,7 @@ const sendBackForm = reactive({
   preserveExistingWorklog: false,
 })
 const sendBackLoading = ref(false)
+const undoSendBackLoading = ref(false)
 
 function fmtDateTime(s?: string | null) {
   if (!s) return '—'
@@ -134,6 +135,7 @@ function taskPollSignatureAdmin(t: tasksApi.Task | null) {
     reworkDeadline: t.reworkDeadline,
     reworkRound: t.reworkRound,
     updatedAt: t.updatedAt,
+    undoSendBackAvailable: t.undoSendBackAvailable,
   })
 }
 
@@ -256,25 +258,122 @@ async function submitSendBack() {
   }
 }
 
+async function submitUndoSendBack() {
+  if (!task.value?.undoSendBackAvailable) return
+  try {
+    await ElMessageBox.confirm(
+      '确认撤销本次打回？任务将恢复为打回前的状态，并删除已发给员工的「任务已打回」通知。',
+      '撤销打回',
+      { type: 'warning' }
+    )
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    throw e
+  }
+  undoSendBackLoading.value = true
+  try {
+    await tasksApi.undoSendBackTask(task.value.id)
+    ElMessage.success('已撤销打回')
+    await load()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    undoSendBackLoading.value = false
+  }
+}
+
 const employeeRejectLoading = ref(false)
+const denyReworkFromRejectOpen = ref(false)
+const denyReworkForm = reactive({ useSame: true, newHtml: '' as string })
+
+function hasPlainInHtml(s: string) {
+  if (!s) return false
+  const t = s.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').trim()
+  return t.length > 0
+}
 
 async function onApproveEmployeeReject(approve: boolean) {
   if (!task.value) return
   const fromRework = (task.value.reworkRound ?? 0) > 0
+  if (fromRework && approve) {
+    try {
+      await ElMessageBox.confirm(
+        '确认同意？任务将恢复至该次打回前状态（与「撤销打回」一致：原状态、已删工时、等级分等一并恢复）。',
+        '员工驳回审批',
+        { type: 'warning' }
+      )
+    } catch (e: unknown) {
+      if (isElMessageBoxCancel(e)) return
+      throw e
+    }
+    employeeRejectLoading.value = true
+    try {
+      await tasksApi.approveRejectTask(task.value.id, { approve: true })
+      ElMessage.success('已恢复至打回前状态')
+      await load()
+    } catch (e) {
+      ElMessage.error(e instanceof Error ? e.message : '操作失败')
+    } finally {
+      employeeRejectLoading.value = false
+    }
+    return
+  }
+  if (fromRework && !approve) {
+    denyReworkForm.useSame = true
+    denyReworkForm.newHtml = task.value.lastAdminSendBackContent || ''
+    denyReworkFromRejectOpen.value = true
+    return
+  }
   const msg = approve
     ? '确认同意该申请？任务将标记为已取消。'
-    : fromRework
-      ? '确认拒绝该申请？任务将回到「进行中」，员工可直接继续交付并再次提交审核。'
-      : '确认拒绝该申请？任务将回到「待接受」。'
+    : '确认拒绝该申请？任务将回到「待接受」。'
   try {
     await ElMessageBox.confirm(msg, '员工驳回审批', { type: approve ? 'warning' : 'info' })
-  } catch {
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    throw e
+  }
+  employeeRejectLoading.value = true
+  try {
+    await tasksApi.approveRejectTask(task.value.id, { approve })
+    ElMessage.success(approve ? '已同意，任务已取消' : '已拒绝申请')
+    await load()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    employeeRejectLoading.value = false
+  }
+}
+
+async function submitDenyReworkFromReject() {
+  if (!task.value) return
+  if (denyReworkForm.useSame) {
+    employeeRejectLoading.value = true
+    try {
+      await tasksApi.approveRejectTask(task.value.id, { approve: false, usePreviousSendBackMessage: true })
+      ElMessage.success('任务已回到已打回，并沿用上次打回说明')
+      denyReworkFromRejectOpen.value = false
+      await load()
+    } catch (e) {
+      ElMessage.error(e instanceof Error ? e.message : '操作失败')
+    } finally {
+      employeeRejectLoading.value = false
+    }
+    return
+  }
+  if (!hasPlainInHtml(denyReworkForm.newHtml)) {
+    ElMessage.warning('请填写新打回说明，或勾选「按上次打回说明」')
     return
   }
   employeeRejectLoading.value = true
   try {
-    await tasksApi.approveRejectTask(task.value.id, approve)
-    ElMessage.success(approve ? '已同意，任务已取消' : '已拒绝申请')
+    await tasksApi.approveRejectTask(task.value.id, {
+      approve: false,
+      usePreviousSendBackMessage: false,
+      sendBackMessageHtml: denyReworkForm.newHtml,
+    })
+    ElMessage.success('任务已回到已打回，并更新打回说明')
+    denyReworkFromRejectOpen.value = false
     await load()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '操作失败')
@@ -319,7 +418,7 @@ onMounted(() => {
       <div>
         <h2 class="text-xl font-semibold text-[#0f172a] m-0">任务详情（管理端查阅）</h2>
         <p class="text-sm text-slate-500 mt-1 mb-0">
-          自上而下：项目说明 → 附件 → 流程与交付记录 → 各类审批（员工驳回 / 延期 / 交付审核）。
+          自上而下：项目说明 → 附件 → 流程与交付记录 → 已打回时撤销 / 各类审批（员工驳回 / 延期 / 交付审核）；已打回任务的撤销也可在「任务管理」列表操作列点击「撤销打回」。
         </p>
       </div>
       <el-button @click="backList">返回任务列表</el-button>
@@ -351,6 +450,44 @@ onMounted(() => {
         <span class="inline-flex items-center gap-2 font-semibold">
           <el-icon><WarningFilled /></el-icon>
           员工已申请驳回任务：请在下方「员工驳回审批」中处理，或核对时间线中的说明。
+        </span>
+      </template>
+    </el-alert>
+
+    <el-alert
+      v-if="task?.status === 'SENT_BACK' && task.undoSendBackAvailable"
+      type="info"
+      show-icon
+      :closable="false"
+      class="wh-card !p-4 border-sky-100"
+    >
+      <template #title>
+        <div class="flex flex-wrap items-center justify-between gap-3 w-full">
+          <span class="inline-flex items-center gap-2 font-semibold text-slate-800">
+            任务当前为「已打回」。若打回为误操作，且员工尚未继续返工或申请驳回，可点击右侧撤销；完整说明在下方「已打回」区块。
+          </span>
+          <el-button
+            type="primary"
+            size="small"
+            :loading="undoSendBackLoading"
+            @click="submitUndoSendBack"
+          >
+            撤销本次打回
+          </el-button>
+        </div>
+      </template>
+    </el-alert>
+
+    <el-alert
+      v-else-if="task?.status === 'SENT_BACK' && !task.undoSendBackAvailable"
+      type="warning"
+      show-icon
+      :closable="false"
+      class="wh-card !p-4 border-amber-100"
+    >
+      <template #title>
+        <span class="font-semibold text-amber-950">
+          与「未领取新任务」无关：若员工在已打回页点击了<strong>继续返工</strong>或已申请<strong>打回后驳回</strong>，可撤销数据会清空。请在时间线中核对「员工已继续执行返工」等记录。若<strong>本次打回之后</strong>确实没有任何员工操作仍不可撤，多为打回时「撤销快照」未成功写入（新版本已加强落库与定时任务只更新单字段）；存量任务需技术查库或补数据。
         </span>
       </template>
     </el-alert>
@@ -483,14 +620,47 @@ onMounted(() => {
       <TaskDeliveryFlowPanel :timeline="task.timeline" :task="task" mode="admin" />
 
       <div
+        id="task-sent-back-undo"
+        v-if="task.status === 'SENT_BACK'"
+        class="wh-card p-6 border border-blue-200 bg-blue-50/30 scroll-mt-24"
+      >
+        <h3 class="text-base font-semibold text-slate-900 m-0 mb-2">已打回</h3>
+        <p v-if="task.undoSendBackAvailable" class="text-sm text-slate-700 m-0 mb-4">
+          若本次打回为误操作，且员工尚未「继续返工」或「申请驳回」，可撤销打回：任务恢复为打回前状态（含工时记录与等级分），并撤销已发给员工的「任务已打回」通知。
+        </p>
+        <p v-else class="text-sm text-slate-600 m-0 mb-4">
+          若员工未点「继续返工/打回后驳回」，仍不可撤多为<strong>撤销快照未写入数据库</strong>（后台已修复落库方式）。当前任务需技术查表 <code>tasks.send_back_undo_snapshot</code> 是否为空；若为空且需恢复，只能由库管/开发按备份或业务规则处理。
+        </p>
+        <el-button
+          v-if="task.undoSendBackAvailable"
+          type="primary"
+          :loading="undoSendBackLoading"
+          @click="submitUndoSendBack"
+        >
+          撤销本次打回
+        </el-button>
+      </div>
+
+      <div
         id="task-employee-reject-approval"
         v-if="task.status === 'REJECT_PENDING'"
         class="wh-card p-6 border border-rose-200 bg-rose-50/30 scroll-mt-24"
       >
         <h3 class="text-base font-semibold text-rose-950 m-0 mb-2">员工驳回审批</h3>
-        <p class="text-sm text-slate-700 m-0 mb-4">
-          负责人已提交不参与/不接受当前任务安排的说明。同意则任务取消；拒绝则退回上一阶段（从未打回则为「待接受」，已打回过则为「已打回」）。
+        <p v-if="(task.reworkRound ?? 0) > 0" class="text-sm text-slate-700 m-0 mb-2">
+          已打回后负责人申请「不接受打回」：<strong>同意</strong>将恢复至该次打回前状态；<strong>拒绝</strong>后任务仍<strong>为已打回</strong>，可沿用或改写打回说明。
         </p>
+        <p v-else class="text-sm text-slate-700 m-0 mb-2">
+          待接受阶段负责人申请不接受任务：同意则任务取消；拒绝则回到「待接受」。
+        </p>
+        <div
+          v-if="(task.reworkRound ?? 0) > 0 && task.lastAdminSendBackContent && String(task.lastAdminSendBackContent).trim()"
+          class="rounded-lg border border-slate-200 bg-slate-50/80 p-3 mb-3 text-xs text-slate-600"
+        >
+          <div class="font-medium text-slate-800 mb-1">当时打回说明（备案）</div>
+          <div class="wh-rich-html ql-snow text-sm" v-html="task.lastAdminSendBackContent" />
+        </div>
+        <p class="text-sm font-medium text-rose-900 m-0 mb-1">负责人本次申请说明</p>
         <div
           v-if="task.rejectReason && String(task.rejectReason).trim()"
           class="wh-rich-html ql-snow rounded-xl border border-rose-100 bg-white p-4 mb-4 text-sm"
@@ -502,18 +672,20 @@ onMounted(() => {
             type="danger"
             size="large"
             :loading="employeeRejectLoading"
+            :disabled="denyReworkFromRejectOpen"
             @click="onApproveEmployeeReject(true)"
           >
-            同意申请（取消任务）
+            {{ (task.reworkRound ?? 0) > 0 ? '同意（恢复打回前状态）' : '同意申请（取消任务）' }}
           </el-button>
           <el-button
             type="primary"
             size="large"
             plain
             :loading="employeeRejectLoading"
+            :disabled="denyReworkFromRejectOpen"
             @click="onApproveEmployeeReject(false)"
           >
-            拒绝申请（退回上一阶段）
+            {{ (task.reworkRound ?? 0) > 0 ? '拒绝（回到已打回）' : '拒绝申请（退回待接受）' }}
           </el-button>
         </div>
       </div>
@@ -537,7 +709,7 @@ onMounted(() => {
       >
         <h3 class="text-base font-semibold text-amber-950 m-0 mb-2">已完成任务 · 打回返工</h3>
         <p class="text-sm text-slate-700 m-0 mb-4">
-          将任务重新置为「已打回」，返工轮次 +1，员工需点击「接受」后继续处理。默认会<strong>撤销</strong>最近一次审核产生的工时记录并扣回当时奖励的 5 分（不低于 0），再次审核通过会<strong>重新入账</strong>并产生新的「记录时间」。若本次仅为修 bug、<strong>不调整工时</strong>，请在打回对话框中勾选「保持原入账工时与记录时间」。若仅需改已入账数值而不走返工，可前往「工时记录」申请调整工时。
+          将任务重新置为「已打回」，返工轮次 +1，员工需点击「接受」后继续处理。默认会<strong>撤销</strong>最近一次审核产生的工时记录并扣回当时奖励的 5 分（不低于 0），再次审核通过会<strong>重新入账</strong>并产生新的「记录时间」。若希望<strong>不撤销原工时记录、记录时间也不变</strong>（不另增一条记录），可勾选下面对应项；<strong>入账小时数</strong>仍随工时协商/审核通过时的约定更新，打回不会锁死旧值。若仅需改已入账数值而不走返工，可前往「工时记录」申请调整工时。
         </p>
         <div class="flex flex-wrap gap-2">
           <el-button type="warning" size="large" @click="openSendBack">打回返工</el-button>
@@ -565,13 +737,29 @@ onMounted(() => {
         </el-form-item>
         <el-form-item v-if="task?.status === 'COMPLETED'" label="">
           <el-checkbox v-model="sendBackForm.preserveExistingWorklog">
-            保持原入账工时与记录时间（不撤销工时记录；员工再次通过后不新增记录，「记录时间」不变）
+            仅保持原「记录时间」（不撤销记录；再次通过不另增一条；入账小时数以工时协商/审核约定为准，可更新）
           </el-checkbox>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="sendBackOpen = false">取消</el-button>
         <el-button type="primary" :loading="sendBackLoading" @click="submitSendBack">确定打回</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="denyReworkFromRejectOpen" title="拒绝：任务回到已打回" width="640px" destroy-on-close>
+      <p class="text-sm text-slate-600 m-0 mb-3">员工「不接受打回」的申请将不予采纳，任务仍保持为「已打回」。请选择打回说明。</p>
+      <el-form label-position="top">
+        <el-form-item label="">
+          <el-checkbox v-model="denyReworkForm.useSame">按上次打回说明（不修改内容）</el-checkbox>
+        </el-form-item>
+        <el-form-item v-show="!denyReworkForm.useSame" label="新的打回说明（支持多行/粘贴 HTML）" required>
+          <el-input v-model="denyReworkForm.newHtml" type="textarea" :rows="8" placeholder="与「打回任务」中说明要求一致" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="denyReworkFromRejectOpen = false">取消</el-button>
+        <el-button type="primary" :loading="employeeRejectLoading" @click="submitDenyReworkFromReject">确定</el-button>
       </template>
     </el-dialog>
 

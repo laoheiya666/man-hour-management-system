@@ -71,6 +71,21 @@ export interface Task {
   updatedAt?: string | null
   /** 管理员打回时指定的「下次审核通过计入工时」（小时），优先于时间推算 */
   pendingLogHours?: number | string | null
+  /** 已打回且存在快照时可撤销本次打回（员工未继续/未申请驳回） */
+  undoSendBackAvailable?: boolean
+  /** 管理员最近一次打回说明，用于「按上次打回说明」等（详情/管理端列表） */
+  lastAdminSendBackContent?: string | null
+  /** 待接收直撤为已取消时管理员填的备注 */
+  adminDirectCancelRemark?: string | null
+  /** 已接收时待负责人审批的撤销/删任务申请 */
+  pendingTerminationRequest?: {
+    id: number
+    taskId: number
+    kind: 'WITHDRAW' | 'DELETE' | string
+    status: string
+    createdAt?: string | null
+    adminReason?: string | null
+  } | null
 }
 
 export async function getTask(id: number) {
@@ -156,8 +171,35 @@ export async function deleteTask(id: number) {
   await http.delete(`/api/tasks/${id}`)
 }
 
-export async function withdrawTask(id: number) {
-  const { data } = await http.post<Task>(`/api/tasks/${id}/withdraw`, {})
+/** 仅待接收：直撤。已接收会报错，请用 createTerminationRequest */
+export async function withdrawTask(id: number, body?: { remark?: string | null }) {
+  const { data } = await http.post<Task>(`/api/tasks/${id}/withdraw`, body ?? {})
+  return data
+}
+
+export async function createTerminationRequest(
+  id: number,
+  body: { kind: 'WITHDRAW' | 'DELETE'; reason: string }
+) {
+  const { data } = await http.post<{
+    id: number
+    taskId: number
+    kind: string
+    status: string
+    createdAt?: string
+  }>(`/api/tasks/${id}/termination-request`, body)
+  return data
+}
+
+export async function respondTerminationRequest(
+  requestId: number,
+  body: { approve: boolean; reason?: string }
+) {
+  const { data } = await http.post<{
+    deleted?: boolean
+    taskId?: number
+    task?: Task
+  }>(`/api/tasks/termination-requests/${requestId}/respond`, body)
   return data
 }
 
@@ -183,8 +225,15 @@ export async function rejectTask(id: number, reason: string) {
   return data
 }
 
-export async function approveRejectTask(id: number, approve: boolean) {
-  const { data } = await http.post<Task>(`/api/tasks/${id}/reject/approve`, { approve })
+export async function approveRejectTask(
+  id: number,
+  body: {
+    approve: boolean
+    usePreviousSendBackMessage?: boolean
+    sendBackMessageHtml?: string
+  }
+) {
+  const { data } = await http.post<Task>(`/api/tasks/${id}/reject/approve`, body)
   return data
 }
 
@@ -234,6 +283,11 @@ export async function sendBackTask(
   body: { reason: string; reworkDeadline?: string; preserveExistingWorklog?: boolean }
 ) {
   const { data } = await http.post<Task>(`/api/tasks/${id}/review/send-back`, body)
+  return data
+}
+
+export async function undoSendBackTask(id: number) {
+  const { data } = await http.post<Task>(`/api/tasks/${id}/review/undo-send-back`)
   return data
 }
 

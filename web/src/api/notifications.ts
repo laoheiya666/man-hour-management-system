@@ -23,6 +23,7 @@ export const TASK_LINK_NOTIFICATION_TYPES = new Set([
   'TASK_DELAY',
   'TASK_EXPIRED',
   'TASK_DEADLINE_SOON',
+  'TASK_TERMINATE_REQUEST',
 ])
 
 export const FORUM_NOTIFICATION_TYPES = new Set(['FORUM_COMMENT', 'FORUM_REPLY', 'FORUM_LIKE'])
@@ -59,6 +60,9 @@ function pathForAdmin(n: AppNotification): string | null {
   if (n.type === 'WH_ADJUST_REQUEST') {
     return `/admin/work-hours/adjustments?tab=pendingEmp&adjustment=${n.refId}`
   }
+  if (n.type === 'TASK_TERMINATE_RESOLVED') {
+    return n.refId != null ? `/admin/task/${n.refId}` : null
+  }
   if (FORUM_NOTIFICATION_TYPES.has(n.type)) return `/admin/forum/post/${n.refId}`
   if (n.type === ANNOUNCEMENT_NOTIFICATION_TYPE) return `/admin/announcements/list?id=${n.refId}`
   return null
@@ -78,6 +82,7 @@ export function adminLinkLabel(n: AppNotification) {
   if (n.type === 'TASK_REVIEW') return '审核任务'
   if (n.type === 'TASK_REJECT') return '处理驳回'
   if (n.type === 'TASK_DELAY_REQUEST') return '审批延期'
+  if (n.type === 'TASK_TERMINATE_RESOLVED') return '查看任务'
   if (n.type === 'TASK_EXPIRED') return '查看任务（已过期）'
   if (n.type === 'TASK_DEADLINE_SOON') return '查看任务'
   if (n.type && TASK_LINK_NOTIFICATION_TYPES.has(n.type)) return '查看任务'

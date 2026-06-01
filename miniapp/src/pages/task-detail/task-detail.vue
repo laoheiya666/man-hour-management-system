@@ -59,7 +59,7 @@
         :loading="busy === 'resume'"
         @click="doResume"
       >
-        继续
+        继续返工
       </button>
     </view>
 
@@ -203,11 +203,23 @@ async function doDelay() {
   }
 }
 
-async function doResume() {
+function doResume() {
+  uni.showModal({
+    title: '继续返工',
+    content:
+      '与「待接受新任务」无关。确定后任务进入「进行中」以便重新交付；开始后管理员将无法在系统里撤销本次打回。',
+    confirmText: '继续返工',
+    success: (res) => {
+      if (res.confirm) void runResume()
+    }
+  })
+}
+
+async function runResume() {
   busy.value = 'resume'
   try {
     await post(`/api/tasks/${taskId.value}/resume`, {})
-    uni.showToast({ title: '已继续', icon: 'success' })
+    uni.showToast({ title: '已继续返工', icon: 'success' })
     await loadTask()
   } catch (e) {
     uni.showToast({ title: e.message || '失败', icon: 'none' })

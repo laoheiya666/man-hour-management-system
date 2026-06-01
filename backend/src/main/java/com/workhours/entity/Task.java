@@ -57,6 +57,15 @@ public class Task {
      */
     @TableField("pending_reapprove_reuse_worklog")
     private Boolean pendingReapproveReuseWorklog;
+    /** 最近一次打回前状态 JSON；员工「继续返工」时清空，管理员从驳回审批同意恢复时清除；已打回下员工申请不接受时仍保留 */
+    @TableField(value = "send_back_undo_snapshot", updateStrategy = FieldStrategy.ALWAYS)
+    private String sendBackUndoSnapshot;
+    /** 管理员最近一次打回说明富文本，与「员工在已打回下申请不接受」的说明分离，便于按原/新理由再约束 */
+    @TableField("last_admin_send_back_content")
+    private String lastAdminSendBackContent;
+    /** 待接受时管理员直撤为已取消，可选备注（列表展示，不入时间线） */
+    @TableField("admin_direct_cancel_remark")
+    private String adminDirectCancelRemark;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
 }

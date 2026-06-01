@@ -881,7 +881,14 @@ async function submitAssignFromProject() {
           </p>
         </el-form-item>
         <el-form-item label="标准工时">
-          <el-input-number v-model="form.stdWorkHour" :min="0" :precision="2" class="project-dialog-inputnum" />
+          <el-input-number
+            v-model="form.stdWorkHour"
+            :min="0"
+            :precision="2"
+            :step="0.5"
+            class="project-dialog-inputnum"
+          />
+          <p class="text-xs text-slate-500 mt-1 m-0">最小 0 小时；为 0 表示无固定合同标准工时，入账按起止时间或审核/协商规则。</p>
         </el-form-item>
 
         <el-form-item>

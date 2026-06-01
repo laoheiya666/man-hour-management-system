@@ -6,6 +6,7 @@ import com.workhours.constant.Roles;
 import com.workhours.constant.WorkbenchPeriod;
 import com.workhours.entity.Task;
 import com.workhours.entity.TaskFile;
+import com.workhours.entity.TaskTerminationRequest;
 import com.workhours.entity.User;
 import com.workhours.mapper.UserMapper;
 import com.workhours.service.TaskService;
@@ -17,7 +18,9 @@ import org.springframework.web.bind.annotation.*;
 
 import java.time.LocalDateTime;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 
 @RestController
@@ -88,7 +91,19 @@ public class TaskController {
         if (employeeList) {
             res.put("records", p.getRecords().stream().map(taskService::toEmployeeVo).collect(Collectors.toList()));
         } else {
-            res.put("records", p.getRecords().stream().map(taskService::toVo).collect(Collectors.toList()));
+            List<Task> rec = p.getRecords();
+            Set<Long> ids = rec.stream().map(Task::getId).collect(Collectors.toSet());
+            Map<Long, TaskTerminationRequest> pend = taskService.findPendingTerminationByTaskIds(ids);
+            res.put(
+                    "records",
+                    rec.stream()
+                            .map(
+                                    t -> {
+                                        Map<String, Object> m = taskService.toVo(t);
+                                        taskService.addPendingTerminationToVo(m, t.getId(), pend);
+                                        return m;
+                                    })
+                            .collect(Collectors.toList()));
         }
         res.put("total", p.getTotal());
         res.put("content", res.get("records"));
@@ -137,7 +152,13 @@ public class TaskController {
     @PostMapping("/{id}/reject/approve")
     @PreAuthorize("hasRole('ADMIN')")
     public R<Map<String, Object>> approveReject(@PathVariable Long id, @RequestBody ApproveBody body) {
-        return R.ok(taskService.toVo(taskService.approveEmployeeReject(id, body.isApprove())));
+        return R.ok(
+                taskService.toVo(
+                        taskService.approveEmployeeReject(
+                                id,
+                                body.isApprove(),
+                                body.getUsePreviousSendBackMessage(),
+                                body.getSendBackMessageHtml())));
     }
 
     @PostMapping("/{id}/delay")
@@ -211,6 +232,12 @@ public class TaskController {
                                 id, body.getReason(), dl, body.isPreserveExistingWorklog())));
     }
 
+    @PostMapping("/{id}/review/undo-send-back")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> undoSendBack(@PathVariable Long id) {
+        return R.ok(taskService.toVo(taskService.undoSendBack(id)));
+    }
+
     @GetMapping("/{id}/remain")
     public R<Map<String, Object>> remain(@PathVariable Long id) {
         return R.ok(taskService.remainInfo(id, CurrentUser.id()));
@@ -218,8 +245,35 @@ public class TaskController {
 
     @PostMapping("/{id}/withdraw")
     @PreAuthorize("hasRole('ADMIN')")
-    public R<Map<String, Object>> withdraw(@PathVariable Long id) {
-        return R.ok(taskService.toVo(taskService.withdrawByAdmin(id)));
+    public R<Map<String, Object>> withdraw(
+            @PathVariable Long id, @RequestBody(required = false) DirectWithdrawBody body) {
+        String remark = body != null ? body.getRemark() : null;
+        return R.ok(taskService.toVo(taskService.withdrawByAdmin(id, remark)));
+    }
+
+    /** 已接收后：申请撤销或删除，由负责人审批 */
+    @PostMapping("/{id}/termination-request")
+    @PreAuthorize("hasRole('ADMIN')")
+    public R<Map<String, Object>> createTerminationRequest(
+            @PathVariable Long id, @RequestBody TerminationRequestCreateBody b) {
+        TaskTerminationRequest r =
+                taskService.createTerminationRequest(id, b.getKind(), b.getReason());
+        Map<String, Object> m = new HashMap<>();
+        m.put("id", r.getId());
+        m.put("taskId", r.getTaskId());
+        m.put("kind", r.getKind());
+        m.put("status", r.getStatus());
+        m.put("createdAt", r.getCreatedAt());
+        return R.ok(m);
+    }
+
+    @PostMapping("/termination-requests/{requestId}/respond")
+    @PreAuthorize("hasRole('USER')")
+    public R<Map<String, Object>> respondTerminationRequest(
+            @PathVariable Long requestId, @RequestBody TerminationRespondBody body) {
+        return R.ok(
+                taskService.respondToTerminationRequest(
+                        requestId, CurrentUser.id(), body.isApprove(), body.getReason()));
     }
 
     @PostMapping("/{id}/remind")
@@ -248,6 +302,13 @@ public class TaskController {
     @Data
     public static class ApproveBody {
         private boolean approve;
+        /**
+         * 打回后员工申请不接受，管理员「拒绝」时：为 true 则沿用 last_admin_send_back_content
+         * 作为当前打回说明；与 {@code sendBackMessageHtml} 二选一（由服务层校验收敛）。
+         */
+        private Boolean usePreviousSendBackMessage;
+        /** 管理员在拒绝员工不接受打回时，填写的新打回说明（富文本，可为空当 usePrevious 为 true） */
+        private String sendBackMessageHtml;
     }
 
     @Data
@@ -282,5 +343,25 @@ public class TaskController {
     @Data
     public static class SubmitBody {
         private String deliveryHtml;
+    }
+
+    @Data
+    public static class DirectWithdrawBody {
+        /** 仅待接收直撤时可选 */
+        private String remark;
+    }
+
+    @Data
+    public static class TerminationRequestCreateBody {
+        /** WITHDRAW 或 DELETE */
+        private String kind;
+        private String reason;
+    }
+
+    @Data
+    public static class TerminationRespondBody {
+        private boolean approve;
+        /** 拒绝时必填 */
+        private String reason;
     }
 }

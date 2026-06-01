@@ -23,3 +23,10 @@ miniapp/unpackage/
 # Env
 .env
 *.local
+
+# Data (Sensitive local uploads)
+data/
+
+# Internal Docs
+docs/internal/
+

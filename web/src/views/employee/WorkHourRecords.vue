@@ -270,14 +270,18 @@ async function exportMy(mode: 'full' | 'simple') {
       <el-table-column prop="id" label="ID" width="72" />
       <el-table-column label="任务标题" min-width="180">
         <template #default="{ row }">
-          <div class="truncate">{{ row.taskTitle || '—' }}</div>
-          <span class="text-slate-400 text-xs">任务ID {{ row.taskId }}</span>
+          <el-tooltip :content="String(row.taskTitle || '—')" placement="top" :show-after="200">
+            <div class="truncate min-w-0">{{ row.taskTitle || '—' }}</div>
+          </el-tooltip>
+          <span class="text-slate-400 text-xs block">任务ID {{ row.taskId }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="项目名称" min-width="160" show-overflow-tooltip>
+      <el-table-column label="项目名称" min-width="160">
         <template #default="{ row }">
-          <div class="truncate">{{ row.projectTitle || '—' }}</div>
-          <span v-if="row.projectId != null" class="text-slate-400 text-xs">项目ID {{ row.projectId }}</span>
+          <el-tooltip :content="String(row.projectTitle || '—')" placement="top" :show-after="200">
+            <div class="truncate min-w-0">{{ row.projectTitle || '—' }}</div>
+          </el-tooltip>
+          <span v-if="row.projectId != null" class="text-slate-400 text-xs block">项目ID {{ row.projectId }}</span>
         </template>
       </el-table-column>
       <el-table-column

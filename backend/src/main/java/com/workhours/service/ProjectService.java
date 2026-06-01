@@ -325,6 +325,9 @@ public class ProjectService {
         if (p.getStdWorkHour() == null) {
             p.setStdWorkHour(BigDecimal.ZERO);
         }
+        if (p.getStdWorkHour().compareTo(BigDecimal.ZERO) < 0) {
+            throw new BusinessException("标准工时不能为负数，最低为 0");
+        }
         if (p.getLevelLimit() == null) {
             p.setLevelLimit(0);
         }

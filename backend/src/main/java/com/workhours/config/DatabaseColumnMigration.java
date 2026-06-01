@@ -1,5 +1,6 @@
 package com.workhours.config;
 
+import com.workhours.constant.TaskTimelineEventType;
 import com.workhours.service.TaskService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -83,6 +84,13 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                     "ALTER TABLE tasks ADD COLUMN negotiation_reopen_book_pending TINYINT(1) NOT NULL DEFAULT 0 COMMENT '协商重开：下次审核通过时更新原完工工时记录'");
             addColumnIfMissing("tasks", "pending_reapprove_reuse_worklog",
                     "ALTER TABLE tasks ADD COLUMN pending_reapprove_reuse_worklog TINYINT(1) NOT NULL DEFAULT 0 COMMENT '保留原入账打回：下次审核通过复用原 work_log'");
+            addColumnIfMissing("tasks", "send_back_undo_snapshot",
+                    "ALTER TABLE tasks ADD COLUMN send_back_undo_snapshot MEDIUMTEXT DEFAULT NULL COMMENT '打回前任务状态JSON，用于撤销打回'");
+            addColumnIfMissing("tasks", "last_admin_send_back_content",
+                    "ALTER TABLE tasks ADD COLUMN last_admin_send_back_content MEDIUMTEXT DEFAULT NULL COMMENT '管理员最近一次打回说明'");
+            addColumnIfMissing("tasks", "admin_direct_cancel_remark",
+                    "ALTER TABLE tasks ADD COLUMN admin_direct_cancel_remark MEDIUMTEXT DEFAULT NULL COMMENT '待接受阶段管理员直撤备注'");
+            ensureTaskTerminationRequestsTable();
             backfillTaskAssignedAt();
             addColumnIfMissing("announcements", "is_pinned",
                     "ALTER TABLE announcements ADD COLUMN is_pinned TINYINT(1) NOT NULL DEFAULT 0");
@@ -122,6 +130,7 @@ public class DatabaseColumnMigration implements CommandLineRunner {
             ensurePostFilesTable();
             ensurePostFavoritesTable();
             ensureTaskTimelineEventsTable();
+            widenTaskTimelineEventTypeColumn();
             addColumnIfMissing("task_files", "timeline_event_id",
                     "ALTER TABLE task_files ADD COLUMN timeline_event_id BIGINT DEFAULT NULL COMMENT '关联时间线事件，NULL=草稿'");
             ensureTaskFilesTimelineIndexAndFk();
@@ -305,7 +314,7 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                 CREATE TABLE task_timeline_events (
                   id BIGINT PRIMARY KEY AUTO_INCREMENT,
                   task_id BIGINT NOT NULL,
-                  event_type VARCHAR(32) NOT NULL,
+                  event_type VARCHAR(128) NOT NULL,
                   content_html MEDIUMTEXT,
                   rework_round INT DEFAULT NULL,
                   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -314,6 +323,62 @@ public class DatabaseColumnMigration implements CommandLineRunner {
                 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
                 """);
         log.info("已创建表 task_timeline_events");
+    }
+
+    /** 旧库 event_type 为 VARCHAR(32)，部分枚举常量变长后超长；与 {@link TaskTimelineEventTypeColumnFix} 对齐扩至 128。 */
+    private void widenTaskTimelineEventTypeColumn() {
+        try {
+            if (!tableExists("task_timeline_events")) {
+                return;
+            }
+            Integer maxLen = jdbcTemplate.queryForObject(
+                    """
+                            SELECT CHARACTER_MAXIMUM_LENGTH FROM information_schema.COLUMNS
+                            WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'task_timeline_events' AND COLUMN_NAME = 'event_type'
+                            """,
+                    Integer.class);
+            if (maxLen == null) {
+                return;
+            }
+            if (maxLen >= TaskTimelineEventType.EVENT_TYPE_DB_MAX_LEN) {
+                return;
+            }
+            int len = TaskTimelineEventType.EVENT_TYPE_DB_MAX_LEN;
+            jdbcTemplate.execute(
+                    "ALTER TABLE task_timeline_events MODIFY COLUMN event_type VARCHAR("
+                            + len
+                            + ") NOT NULL COMMENT 'TaskTimelineEventType 等'");
+            log.info("已扩展 task_timeline_events.event_type 为 VARCHAR({})（原长度: {}）", len, maxLen);
+        } catch (Exception e) {
+            log.warn("扩展 task_timeline_events.event_type 跳过: {}", e.getMessage());
+        }
+    }
+
+    private void ensureTaskTerminationRequestsTable() {
+        if (tableExists("task_termination_requests")) {
+            return;
+        }
+        jdbcTemplate.execute("""
+                CREATE TABLE task_termination_requests (
+                  id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                  task_id BIGINT NOT NULL,
+                  kind VARCHAR(16) NOT NULL COMMENT 'WITHDRAW, DELETE',
+                  status VARCHAR(16) NOT NULL DEFAULT 'PENDING' COMMENT 'PENDING, APPROVED, REJECTED',
+                  admin_id BIGINT NOT NULL,
+                  admin_reason MEDIUMTEXT NOT NULL,
+                  assignee_id BIGINT NOT NULL,
+                  assignee_response_reason MEDIUMTEXT DEFAULT NULL,
+                  task_title_snapshot VARCHAR(255) DEFAULT NULL,
+                  project_id_snapshot BIGINT DEFAULT NULL,
+                  project_title_snapshot VARCHAR(255) DEFAULT NULL,
+                  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                  resolved_at DATETIME DEFAULT NULL,
+                  task_deleted_at DATETIME DEFAULT NULL,
+                  KEY idx_ttr_task (task_id),
+                  KEY idx_ttr_status (status)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+                """);
+        log.info("已创建表 task_termination_requests");
     }
 
     private void ensurePostFilesTable() {

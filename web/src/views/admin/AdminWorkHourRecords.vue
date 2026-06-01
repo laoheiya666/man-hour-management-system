@@ -192,7 +192,17 @@ function openEdit(row: WorkHourEntry) {
   editOpen.value = true
 }
 
+/** 已过期 / 已取消任务不可发起工时协商（与后端 TaskStatus 一致） */
+function taskAllowsAdjustment(row: WorkHourEntry) {
+  const s = row.taskStatus
+  return s !== 'EXPIRED' && s !== 'CANCELLED'
+}
+
 function openAdjustment(row: WorkHourEntry) {
+  if (!taskAllowsAdjustment(row)) {
+    ElMessage.warning('已过期或已取消的任务不可申请调整工时')
+    return
+  }
   adjForm.taskId = row.taskId
   adjForm.newHours = Math.max(0.1, Number(row.hours ?? 1))
   adjTaskMeta.value = { title: row.taskTitle, status: row.taskStatus ?? null }
@@ -415,14 +425,14 @@ async function submitEditRemark() {
       </el-table-column>
       <el-table-column prop="id" label="记录ID" width="88" />
       <el-table-column prop="taskId" label="任务ID" width="88" />
-      <el-table-column label="任务标题" min-width="140">
+      <el-table-column label="任务标题" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">
-          <span class="truncate">{{ row.taskTitle || '—' }}</span>
+          {{ row.taskTitle || '—' }}
         </template>
       </el-table-column>
-      <el-table-column label="项目名称" min-width="140">
+      <el-table-column label="项目名称" min-width="140" show-overflow-tooltip>
         <template #default="{ row }">
-          <span class="truncate">{{ row.projectTitle || '—' }}</span>
+          {{ row.projectTitle || '—' }}
         </template>
       </el-table-column>
       <el-table-column
@@ -487,7 +497,14 @@ async function submitEditRemark() {
       <el-table-column label="操作" width="220" fixed="right">
         <template #default="{ row }">
           <el-button type="primary" link @click="openEdit(row)">编辑备注</el-button>
-          <el-button type="warning" link @click="openAdjustment(row)">申请调整工时</el-button>
+          <el-button
+            v-if="taskAllowsAdjustment(row)"
+            type="warning"
+            link
+            @click="openAdjustment(row)"
+          >
+            申请调整工时
+          </el-button>
         </template>
       </el-table-column>
     </el-table>

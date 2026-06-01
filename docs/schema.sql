@@ -92,7 +92,7 @@ CREATE TABLE tasks (
 CREATE TABLE task_timeline_events (
   id BIGINT PRIMARY KEY AUTO_INCREMENT,
   task_id BIGINT NOT NULL,
-  event_type VARCHAR(32) NOT NULL,
+  event_type VARCHAR(128) NOT NULL,
   content_html MEDIUMTEXT,
   rework_round INT DEFAULT NULL,
   created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,

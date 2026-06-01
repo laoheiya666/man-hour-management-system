@@ -83,6 +83,23 @@ const sendBackForm = reactive({
   preserveExistingWorklog: false,
 })
 const sendBackLoading = ref(false)
+const undoSendBackLoadingId = ref<number | null>(null)
+
+const denyReworkFromRejectOpen = ref(false)
+const denyReworkTargetId = ref<number | null>(null)
+const denyReworkForm = reactive({ useSame: true, newHtml: '' as string })
+const approveRejectLoading = ref(false)
+
+const pendingAcceptWithdrawOpen = ref(false)
+const pendingAcceptWithdrawTarget = ref<Task | null>(null)
+const pendingAcceptWithdrawRemark = ref('')
+const pendingAcceptWithdrawLoading = ref(false)
+
+const termReqOpen = ref(false)
+const termReqKind = ref<'WITHDRAW' | 'DELETE'>('WITHDRAW')
+const termReqTarget = ref<Task | null>(null)
+const termReqReason = ref('')
+const termReqLoading = ref(false)
 
 const editOpen = ref(false)
 const editLoading = ref(false)
@@ -92,6 +109,10 @@ const savingEdit = ref(false)
 
 function taskOpEditable(status: string | undefined) {
   return status !== 'COMPLETED' && status !== 'CANCELLED' && status !== 'EXPIRED'
+}
+
+function isPendingAccept(row: Task) {
+  return row.status === 'PENDING_ACCEPT'
 }
 
 function assertSubmitDeadlineInFutureOrToast(deadlineStr: string | undefined | null): boolean {
@@ -342,19 +363,117 @@ async function submitSendBack() {
   }
 }
 
+async function onUndoSendBack(row: Task) {
+  if (!row.undoSendBackAvailable) return
+  try {
+    await ElMessageBox.confirm(
+      '确认撤销本次打回？任务将恢复为打回前状态，并撤销员工的「任务已打回」通知。',
+      '撤销打回',
+      { type: 'warning' }
+    )
+  } catch (e: unknown) {
+    if (isElMessageBoxCancel(e)) return
+    throw e
+  }
+  undoSendBackLoadingId.value = row.id
+  try {
+    await tasksApi.undoSendBackTask(row.id)
+    ElMessage.success('已撤销打回')
+    await load()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    undoSendBackLoadingId.value = null
+  }
+}
+
+function hasPlainInHtmlList(s: string) {
+  if (!s) return false
+  const t = s.replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').trim()
+  return t.length > 0
+}
+
 async function onApproveReject(row: Task, approve: boolean) {
   const fromRework = (row.reworkRound ?? 0) > 0
-  const denyMsg = fromRework ? '拒绝驳回？任务将回到「进行中」，员工可继续交付并提交审核。' : '拒绝驳回？任务将回到待接受。'
+  if (fromRework && approve) {
+    try {
+      await ElMessageBox.confirm(
+        '确认同意？任务将恢复至该次打回前状态（同撤销打回：原状态、工时、等级分恢复）。',
+        '员工驳回审批',
+        { type: 'warning' }
+      )
+    } catch (e: unknown) {
+      if (isElMessageBoxCancel(e)) return
+      throw e
+    }
+    approveRejectLoading.value = true
+    try {
+      await tasksApi.approveRejectTask(row.id, { approve: true })
+      ElMessage.success('已恢复至打回前状态')
+      await load()
+    } catch (e) {
+      ElMessage.error(e instanceof Error ? e.message : '操作失败')
+    } finally {
+      approveRejectLoading.value = false
+    }
+    return
+  }
+  if (fromRework && !approve) {
+    denyReworkTargetId.value = row.id
+    denyReworkForm.useSame = true
+    denyReworkForm.newHtml = row.lastAdminSendBackContent || ''
+    denyReworkFromRejectOpen.value = true
+    return
+  }
+  const denyMsg = '拒绝驳回？任务将回到待接受。'
   try {
     await ElMessageBox.confirm(approve ? '确认同意员工驳回？任务将取消。' : denyMsg, '审批', {
       type: 'warning',
     })
-    await tasksApi.approveRejectTask(row.id, approve)
+    await tasksApi.approveRejectTask(row.id, { approve })
     ElMessage.success('已处理')
     await load()
   } catch (e: unknown) {
     if (isElMessageBoxCancel(e)) return
     ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  }
+}
+
+async function submitDenyReworkFromRejectList() {
+  const id = denyReworkTargetId.value
+  if (id == null) return
+  if (denyReworkForm.useSame) {
+    approveRejectLoading.value = true
+    try {
+      await tasksApi.approveRejectTask(id, { approve: false, usePreviousSendBackMessage: true })
+      ElMessage.success('任务已回到已打回')
+      denyReworkFromRejectOpen.value = false
+      await load()
+    } catch (e) {
+      ElMessage.error(e instanceof Error ? e.message : '操作失败')
+    } finally {
+      approveRejectLoading.value = false
+    }
+    return
+  }
+  if (!hasPlainInHtmlList(denyReworkForm.newHtml)) {
+    ElMessage.warning('请填写新打回说明，或勾选按上次打回说明')
+    return
+  }
+  approveRejectLoading.value = true
+  try {
+    await tasksApi.approveRejectTask(id, {
+      approve: false,
+      usePreviousSendBackMessage: false,
+      sendBackMessageHtml: denyReworkForm.newHtml,
+    })
+    ElMessage.success('任务已回到已打回，并更新说明')
+    denyReworkFromRejectOpen.value = false
+    await load()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    approveRejectLoading.value = false
   }
 }
 
@@ -410,16 +529,63 @@ function fmtDateTime(s?: string | null) {
   return String(s).replace('T', ' ').replace(/\.\d+$/, '').trim()
 }
 
-async function onWithdraw(row: Task) {
+function openPendingAcceptWithdraw(row: Task) {
+  pendingAcceptWithdrawTarget.value = row
+  pendingAcceptWithdrawRemark.value = ''
+  pendingAcceptWithdrawOpen.value = true
+}
+
+async function submitPendingAcceptWithdraw() {
+  const row = pendingAcceptWithdrawTarget.value
+  if (row == null) return
+  pendingAcceptWithdrawLoading.value = true
   try {
-    await ElMessageBox.confirm('确认撤回该任务？将标记为已取消并通知负责人。', '撤回任务', { type: 'warning' })
-    await tasksApi.withdrawTask(row.id)
-    ElMessage.success('已撤回')
+    const r = pendingAcceptWithdrawRemark.value.trim()
+    await tasksApi.withdrawTask(row.id, r ? { remark: r } : {})
+    ElMessage.success('已撤为已取消（待接收任务不通知负责人）')
+    pendingAcceptWithdrawOpen.value = false
     await load()
-  } catch (e: unknown) {
-    if (isElMessageBoxCancel(e)) return
+  } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    pendingAcceptWithdrawLoading.value = false
   }
+}
+
+function openTerminationRequest(row: Task, kind: 'WITHDRAW' | 'DELETE') {
+  termReqTarget.value = row
+  termReqKind.value = kind
+  termReqReason.value = ''
+  termReqOpen.value = true
+}
+
+async function submitTerminationRequest() {
+  const row = termReqTarget.value
+  if (row == null) return
+  const reason = termReqReason.value.trim()
+  if (!reason) {
+    ElMessage.warning('请填写申请理由（将通知负责人审批）')
+    return
+  }
+  termReqLoading.value = true
+  try {
+    await tasksApi.createTerminationRequest(row.id, { kind: termReqKind.value, reason })
+    ElMessage.success('已提交申请，等待负责人处理')
+    termReqOpen.value = false
+    await load()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    termReqLoading.value = false
+  }
+}
+
+async function onWithdraw(row: Task) {
+  if (isPendingAccept(row)) {
+    openPendingAcceptWithdraw(row)
+    return
+  }
+  openTerminationRequest(row, 'WITHDRAW')
 }
 
 async function onRemind(row: Task) {
@@ -433,8 +599,16 @@ async function onRemind(row: Task) {
 }
 
 async function onDelete(row: Task) {
+  if (!isPendingAccept(row)) {
+    openTerminationRequest(row, 'DELETE')
+    return
+  }
   try {
-    await ElMessageBox.confirm(`确定删除任务 #${row.id}「${row.title}」？删除后不可恢复。`, '删除任务', { type: 'warning' })
+    await ElMessageBox.confirm(
+      `待接收任务将直接物理删除。确定删除 #${row.id}「${row.title}」？不可恢复。`,
+      '删除任务',
+      { type: 'warning' }
+    )
     await tasksApi.deleteTask(row.id)
     ElMessage.success('已删除')
     await load()
@@ -529,7 +703,7 @@ async function onDelete(row: Task) {
     </div>
     </div>
     <div class="overflow-x-auto rounded-lg border border-slate-200/80">
-    <el-table v-loading="loading" :data="rows" stripe empty-text="暂无数据" class="min-w-[1320px]">
+    <el-table v-loading="loading" :data="rows" stripe empty-text="暂无数据" class="min-w-[1480px]">
       <el-table-column label="序列" width="72" align="center">
         <template #default="{ $index }">{{ adminListRowSeq(page.current, page.size, $index) }}</template>
       </el-table-column>
@@ -537,9 +711,27 @@ async function onDelete(row: Task) {
       <el-table-column prop="title" label="任务标题" min-width="200" />
       <el-table-column label="状态" width="120">
         <template #default="{ row }">
-          <el-tag size="small" v-bind="taskStatusTagProps(row.status, displaySettings.taskStatusUi)">
-            {{ taskStatusLabel(row.status) }}
-          </el-tag>
+          <div class="flex flex-col items-start gap-1">
+            <el-tag size="small" v-bind="taskStatusTagProps(row.status, displaySettings.taskStatusUi)">
+              {{ taskStatusLabel(row.status) }}
+            </el-tag>
+            <el-tag
+              v-if="row.pendingTerminationRequest"
+              type="warning"
+              size="small"
+              effect="plain"
+            >
+              待负责人审
+            </el-tag>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="直撤备注" min-width="120" show-overflow-tooltip>
+        <template #default="{ row }">
+          <span v-if="row.status === 'CANCELLED' && row.adminDirectCancelRemark" class="text-slate-600 text-xs">
+            {{ row.adminDirectCancelRemark }}
+          </span>
+          <span v-else class="text-slate-400">—</span>
         </template>
       </el-table-column>
       <el-table-column
@@ -587,14 +779,22 @@ async function onDelete(row: Task) {
             >
               查看交付说明
             </el-button>
-            <template v-if="taskOpEditable(row.status)">
+            <template v-if="taskOpEditable(row.status) && !row.pendingTerminationRequest">
               <el-button link type="primary" @click="openEdit(row)">更新任务</el-button>
               <el-button link type="warning" @click="onRemind(row)">重发提醒</el-button>
-              <el-button link type="danger" @click="onWithdraw(row)">撤回</el-button>
+              <el-button link type="danger" @click="onWithdraw(row)">{{
+                isPendingAccept(row) ? '撤销任务' : '申请撤销'
+              }}</el-button>
             </template>
-            <el-button link type="danger" @click="onDelete(row)">删除</el-button>
             <el-button
-              v-if="row.status === 'PENDING_REVIEW'"
+              v-if="!row.pendingTerminationRequest"
+              link
+              type="danger"
+              @click="onDelete(row)"
+              >{{ isPendingAccept(row) ? '删除任务' : '申请删除' }}</el-button
+            >
+            <el-button
+              v-if="row.status === 'PENDING_REVIEW' && !row.pendingTerminationRequest"
               link
               type="success"
               @click="onReviewApprove(row)"
@@ -602,18 +802,41 @@ async function onDelete(row: Task) {
               审核通过
             </el-button>
             <el-button
-              v-if="row.status === 'PENDING_REVIEW' || row.status === 'COMPLETED'"
+              v-if="
+                (row.status === 'PENDING_REVIEW' || row.status === 'COMPLETED') && !row.pendingTerminationRequest
+              "
               link
               type="warning"
               @click="openSendBack(row)"
             >
-              打回
+              打回任务
             </el-button>
-            <el-button v-if="row.status === 'REJECT_PENDING'" link type="danger" @click="onApproveReject(row, true)">
-              驳回审批(同意)
+            <el-button
+              v-if="row.status === 'SENT_BACK' && row.undoSendBackAvailable"
+              link
+              type="primary"
+              :loading="undoSendBackLoadingId === row.id"
+              @click="onUndoSendBack(row)"
+            >
+              撤销打回
             </el-button>
-            <el-button v-if="row.status === 'REJECT_PENDING'" link type="primary" @click="onApproveReject(row, false)">
-              驳回审批(拒绝)
+            <el-button
+              v-if="row.status === 'REJECT_PENDING'"
+              link
+              type="danger"
+              :loading="approveRejectLoading"
+              @click="onApproveReject(row, true)"
+            >
+              {{ (row.reworkRound ?? 0) > 0 ? '同意（恢复打回前）' : '同意（取消任务）' }}
+            </el-button>
+            <el-button
+              v-if="row.status === 'REJECT_PENDING'"
+              link
+              type="primary"
+              :loading="approveRejectLoading"
+              @click="onApproveReject(row, false)"
+            >
+              {{ (row.reworkRound ?? 0) > 0 ? '拒绝（回已打回）' : '拒绝（回待接受）' }}
             </el-button>
           </div>
         </template>
@@ -717,7 +940,7 @@ async function onDelete(row: Task) {
         </el-form-item>
         <el-form-item v-if="sendBackFromCompleted" label="">
           <el-checkbox v-model="sendBackForm.preserveExistingWorklog">
-            保持原入账工时与记录时间（不撤销工时记录；再次通过后不新增记录）
+            仅保持原「记录时间」（不撤销记录；再次通过不另增一条；入账小时数以工时协商/审核约定为准，可更新）
           </el-checkbox>
         </el-form-item>
       </el-form>
@@ -727,6 +950,60 @@ async function onDelete(row: Task) {
       </template>
     </el-dialog>
 
+    <el-dialog v-model="denyReworkFromRejectOpen" title="拒绝：任务回到已打回" width="640px" destroy-on-close>
+      <p class="text-sm text-slate-600 m-0 mb-3">任务将保持「已打回」；可沿用或填写新的打回说明。</p>
+      <el-form label-position="top">
+        <el-form-item label="">
+          <el-checkbox v-model="denyReworkForm.useSame">按上次打回说明</el-checkbox>
+        </el-form-item>
+        <el-form-item v-show="!denyReworkForm.useSame" label="新的打回说明" required>
+          <el-input v-model="denyReworkForm.newHtml" type="textarea" :rows="8" placeholder="可粘贴多行 / HTML" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="denyReworkFromRejectOpen = false">取消</el-button>
+        <el-button type="primary" :loading="approveRejectLoading" @click="submitDenyReworkFromRejectList">确定</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="pendingAcceptWithdrawOpen"
+      title="撤销任务（待接收）"
+      width="520px"
+      destroy-on-close
+      @close="() => (pendingAcceptWithdrawTarget = null)"
+    >
+      <p class="text-sm text-slate-600 m-0 mb-3">
+        待接收任务将直接标记为已取消，不通知负责人，也不写入与员工沟通类时间线。可填写下列备注，便于列表留痕。
+      </p>
+      <el-input
+        v-model="pendingAcceptWithdrawRemark"
+        type="textarea"
+        :rows="4"
+        placeholder="撤销原因备注（可选）"
+      />
+      <template #footer>
+        <el-button @click="pendingAcceptWithdrawOpen = false">取消</el-button>
+        <el-button type="primary" :loading="pendingAcceptWithdrawLoading" @click="submitPendingAcceptWithdraw"
+          >确定撤销</el-button
+        >
+      </template>
+    </el-dialog>
+
+    <el-dialog
+      v-model="termReqOpen"
+      :title="termReqKind === 'DELETE' ? '申请删除任务' : '申请撤销任务'"
+      width="560px"
+      destroy-on-close
+      @close="() => (termReqTarget = null)"
+    >
+      <p class="text-sm text-slate-600 m-0 mb-3">将通知负责人，由其同意或拒绝；拒绝时须说明理由。</p>
+      <el-input v-model="termReqReason" type="textarea" :rows="8" placeholder="请填写申请理由（支持 HTML）" />
+      <template #footer>
+        <el-button @click="termReqOpen = false">取消</el-button>
+        <el-button type="primary" :loading="termReqLoading" @click="submitTerminationRequest">提交申请</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 

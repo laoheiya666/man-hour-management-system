@@ -1,4 +1,4 @@
-# 生产环境（服务器 API 与 MinIO 对外：10.61.21.119）
+# 生产环境（服务器 API 与 MinIO 对外：YOUR_HOST）
 # 启动示例：
 #   java -jar target/workhours-backend-1.0.0.jar --spring.profiles.active=prod
 # MySQL 可与 MinIO、Jar 同机：保持 MYSQL_HOST=127.0.0.1 或省略；库账号可用环境变量覆盖。
@@ -29,7 +29,7 @@ app:
     # 服务端连 MinIO：同机请用 127.0.0.1，否则 JVM 可能报 Failed to connect to /局域网IP:9000（MinIO 仅监听回环或未对网卡开放时）
     endpoint: http://127.0.0.1:9000
     # 浏览器 / <video src> 使用的直链前缀（可与 endpoint 不同）；须能从用户电脑访问，且桶策略允许读或再走反向代理暴露 9000
-    public-endpoint: http://10.61.21.119:9000
+    public-endpoint: ${MINIO_PUBLIC_ENDPOINT:http://YOUR_HOST:9000}
     access-key: minioadmin
     secret-key: minioadmin
     bucket: workhours

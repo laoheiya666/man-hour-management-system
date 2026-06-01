@@ -118,6 +118,20 @@ docker compose up -d
 
 - 项目页面：条件变更后自动查询（关键字防抖约 0.4s）；列表展示创建时间、修改时间（`projects.updated_at`，库迁移自动补列）。
 
+## 安全与生产部署说明
 
-服务器里后端启动命令：/www/server/java/jdk-17.0.8/bin/java -Xms256M -Xmx1024M -jar /www/wwwroot/workhours/api/workhours-backend-1.0.0.jar --spring.profiles.active=prod
-服务器里启动注意要加上参数：--spring.profiles.active=prod
+> [!WARNING]
+> 本项目默认配置中的数据库密码、JWT 密钥以及 MinIO 凭据仅供本地演示使用。开源后部署至公网前，**请务必修改默认凭证与安全密钥**。
+
+1. **数据库密码**：默认使用 `123456`。在生产环境部署时，建议使用环境变量覆盖，例如：`MYSQL_PASSWORD`。
+2. **JWT 签名密钥 (Secret)**：默认使用 `WorkHoursEnterpriseJwtSecretKeyMustBeLongEnough256Bits!!`。在生产环境部署前，必须在 `application.yml` 中更换为更复杂的随机秘钥，或通过系统环境变量 `JWT_SECRET` 注入。
+3. **MinIO 默认凭据**：本地容器中默认账户密码为 `minioadmin`。生产部署时应设置强密码。
+4. **服务器 IP 地址**：所有生产相关的 Nginx 配置文件 (如 `nginx.conf`) 及配置文件中的 `YOUR_HOST` 占位符，均需在部署时替换为您服务器的真实域名或公网 IP。
+
+## 生产部署参考
+
+服务器里后端启动命令：
+```bash
+/www/server/java/jdk-17.0.8/bin/java -Xms256M -Xmx1024M -jar /www/wwwroot/workhours/api/workhours-backend-1.0.0.jar --spring.profiles.active=prod
+```
+服务器启动时请注意加上参数：`--spring.profiles.active=prod`

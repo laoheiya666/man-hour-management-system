@@ -205,6 +205,13 @@ const flowSteps = computed(() => {
           kind: 'back',
         })
         break
+      case 'ADMIN_UNDO_SEND_BACK':
+        steps.push({ title: '管理员：撤销打回', sub, kind: 'undoBack' })
+        break
+      case 'ADMIN_AGREE_REFUSE_REWORK':
+      case 'ADMIN_AGREE_EMPLOYEE_REFUSE_REWORK':
+        steps.push({ title: '管理员：同意不打回，恢复打回前', sub, kind: 'agreeRefuse' })
+        break
       case 'ADMIN_APPROVE':
         steps.push({ title: '审核通过（已完成）', sub, kind: 'ok' })
         break
@@ -216,6 +223,12 @@ const flowSteps = computed(() => {
         break
       case 'WORKHOUR_NEGOTIATION_SETTLED':
         steps.push({ title: '工时协商生效', sub, kind: 'negotiation' })
+        break
+      case 'ADMIN_TERMINATION_REQUEST':
+        steps.push({ title: '申请撤销/删除（待审）', sub, kind: 'termReq' })
+        break
+      case 'EMPLOYEE_TERMINATION_DECISION':
+        steps.push({ title: '负责人：撤销/删除审批', sub, kind: 'termRes' })
         break
       default:
         break
@@ -255,6 +268,11 @@ function cardTitle(ev: TaskTimelineEvent, idx: number) {
       return `第 ${sn} 次交付提交`
     case 'ADMIN_SEND_BACK':
       return `第 ${bn} 次打回说明（管理员）`
+    case 'ADMIN_UNDO_SEND_BACK':
+      return '撤销打回（管理员）'
+    case 'ADMIN_AGREE_REFUSE_REWORK':
+    case 'ADMIN_AGREE_EMPLOYEE_REFUSE_REWORK':
+      return '同意：恢复至打回前'
     case 'ADMIN_APPROVE':
       return '审核通过'
     case 'EMPLOYEE_RESUME':
@@ -263,6 +281,10 @@ function cardTitle(ev: TaskTimelineEvent, idx: number) {
       return '管理员未同意「不接受」申请'
     case 'WORKHOUR_NEGOTIATION_SETTLED':
       return '工时协商已生效'
+    case 'ADMIN_TERMINATION_REQUEST':
+      return '管理员：申请撤销或删除'
+    case 'EMPLOYEE_TERMINATION_DECISION':
+      return '负责人对撤销/删除的处理'
     default:
       return ev.eventType
   }
@@ -280,6 +302,11 @@ function cardClass(kind: string) {
       return 'border-indigo-100 bg-indigo-50/40'
     case 'ADMIN_SEND_BACK':
       return 'border-rose-100 bg-rose-50/35'
+    case 'ADMIN_UNDO_SEND_BACK':
+      return 'border-blue-100 bg-blue-50/35'
+    case 'ADMIN_AGREE_REFUSE_REWORK':
+    case 'ADMIN_AGREE_EMPLOYEE_REFUSE_REWORK':
+      return 'border-blue-100 bg-blue-50/35'
     case 'ADMIN_APPROVE':
       return 'border-emerald-100 bg-emerald-50/40'
     case 'EMPLOYEE_RESUME':
@@ -288,6 +315,10 @@ function cardClass(kind: string) {
       return 'border-blue-100 bg-blue-50/35'
     case 'WORKHOUR_NEGOTIATION_SETTLED':
       return 'border-violet-100 bg-violet-50/35'
+    case 'ADMIN_TERMINATION_REQUEST':
+      return 'border-amber-100 bg-amber-50/40'
+    case 'EMPLOYEE_TERMINATION_DECISION':
+      return 'border-emerald-100 bg-emerald-50/40'
     default:
       return 'border-slate-100 bg-slate-50/50'
   }
@@ -295,10 +326,18 @@ function cardClass(kind: string) {
 
 function timelineItemType(ev: TaskTimelineEvent) {
   if (ev.eventType === 'ADMIN_SEND_BACK') return 'danger'
+  if (
+    ev.eventType === 'ADMIN_UNDO_SEND_BACK' ||
+    ev.eventType === 'ADMIN_AGREE_REFUSE_REWORK' ||
+    ev.eventType === 'ADMIN_AGREE_EMPLOYEE_REFUSE_REWORK'
+  )
+    return 'primary'
   if (ev.eventType === 'ADMIN_APPROVE' || ev.eventType === 'EMPLOYEE_ACCEPT') return 'success'
   if (ev.eventType === 'EMPLOYEE_REJECT_ASSIGN') return 'warning'
   if (ev.eventType === 'ADMIN_DENY_EMPLOYEE_REJECT') return 'primary'
   if (ev.eventType === 'WORKHOUR_NEGOTIATION_SETTLED') return 'success'
+  if (ev.eventType === 'ADMIN_TERMINATION_REQUEST') return 'warning'
+  if (ev.eventType === 'EMPLOYEE_TERMINATION_DECISION') return 'success'
   return 'primary'
 }
 </script>

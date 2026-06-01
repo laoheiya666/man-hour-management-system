@@ -115,6 +115,7 @@ function taskPollSignature(t: Task | null) {
   return JSON.stringify({
     status: t.status,
     timeline: t.timeline,
+    pendingTerm: t.pendingTerminationRequest?.id,
     pendingDelayMinutes: t.pendingDelayMinutes,
     delayCount: t.delayCount,
     submitDeadline: t.submitDeadline,
@@ -295,8 +296,8 @@ async function onDelayApply() {
 async function onResume() {
   try {
     await ElMessageBox.confirm(
-      '确定接受打回并按新要求继续交付？实际入账工时以审核通过及工时协商中心的约定为准。',
-      '接受打回',
+      '确定继续按打回要求返工？开始返工后，管理员将无法再撤销本次打回。实际入账工时以审核通过及工时协商中心的约定为准。',
+      '继续返工',
       { type: 'warning' }
     )
   } catch {
@@ -305,7 +306,7 @@ async function onResume() {
   try {
     await tasksApi.resumeTask(taskId.value)
     deliveryHtml.value = ''
-    ElMessage.success('已继续执行，可填写交付内容')
+    ElMessage.success('已进入返工，可填写交付内容')
     await load()
   } catch (e) {
     ElMessage.error(e instanceof Error ? e.message : '操作失败')
@@ -329,6 +330,74 @@ async function onSubmit() {
     await load()
   } finally {
     uploading.value = false
+  }
+}
+
+const termRespLoading = ref(false)
+const termRejectOpen = ref(false)
+const termRejectReason = ref('')
+
+const pendingTerm = computed(() => task.value?.pendingTerminationRequest ?? null)
+
+async function onTerminationApprove() {
+  const p = pendingTerm.value
+  if (!p) return
+  const isDel = p.kind === 'DELETE'
+  try {
+    await ElMessageBox.confirm(
+      isDel ? '确定同意删除？任务与关联数据将物理删除。' : '确定同意撤销？任务将标记为已取消。',
+      isDel ? '确认删除' : '确认撤销',
+      { type: 'warning' }
+    )
+  } catch {
+    return
+  }
+  termRespLoading.value = true
+  try {
+    const res = await tasksApi.respondTerminationRequest(p.id, { approve: true })
+    if (res.deleted) {
+      ElMessage.success('已按您的同意删除任务')
+      await notificationStore.refreshUnreadCount()
+      notificationStore.bumpNotificationListRefresh()
+      await router.push('/employee/my-tasks')
+      return
+    }
+    ElMessage.success('已同意')
+    await load()
+    await notificationStore.refreshUnreadCount()
+    notificationStore.bumpNotificationListRefresh()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    termRespLoading.value = false
+  }
+}
+
+function openTerminationReject() {
+  termRejectReason.value = ''
+  termRejectOpen.value = true
+}
+
+async function submitTerminationReject() {
+  const p = pendingTerm.value
+  if (!p) return
+  const reason = termRejectReason.value.trim()
+  if (!reason) {
+    ElMessage.warning('请填写拒绝原因')
+    return
+  }
+  termRespLoading.value = true
+  try {
+    await tasksApi.respondTerminationRequest(p.id, { approve: false, reason })
+    termRejectOpen.value = false
+    ElMessage.success('已拒绝，任务保留')
+    await load()
+    await notificationStore.refreshUnreadCount()
+    notificationStore.bumpNotificationListRefresh()
+  } catch (e) {
+    ElMessage.error(e instanceof Error ? e.message : '操作失败')
+  } finally {
+    termRespLoading.value = false
   }
 }
 
@@ -476,6 +545,35 @@ onBeforeUnmount(() => {
         </el-descriptions>
 
         <el-alert
+          v-if="pendingTerm"
+          type="warning"
+          show-icon
+          class="mt-4"
+          :closable="false"
+        >
+          <template #title>
+            <span>管理员{{
+              pendingTerm.kind === 'DELETE' ? '申请删除' : '申请撤销'
+            }}本任务，请您同意或拒绝</span>
+          </template>
+          <div class="text-sm space-y-3">
+            <div>
+              <span class="text-slate-500">申请理由</span>
+              <div
+                class="wh-rich-html mt-1 rounded border border-amber-100 bg-white/80 p-2 text-slate-800"
+                v-html="pendingTerm.adminReason || '—'"
+              />
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <el-button type="success" :loading="termRespLoading" @click="onTerminationApprove">同意</el-button>
+              <el-button type="danger" plain :loading="termRespLoading" @click="openTerminationReject"
+                >拒绝</el-button
+              >
+            </div>
+          </div>
+        </el-alert>
+
+        <el-alert
           v-if="task.status === 'EXPIRED'"
           type="error"
           show-icon
@@ -594,10 +692,10 @@ onBeforeUnmount(() => {
       >
         <h3 class="text-base font-semibold text-amber-900 mb-2">任务已打回</h3>
         <p class="text-sm text-amber-900/90 m-0 mb-4">
-          请先在下方记录中查看打回说明。「接受」表示继续按新要求返工并进入填写交付；「驳回」可向管理员申请不接受当前安排（需管理员审批）。若管理员拒绝您的驳回申请，任务将回到「进行中」以便您继续提交。
+          请先在下方记录中查看打回说明。此处<strong>与「待接受新任务」无关</strong>：「继续返工」表示您接受本次打回安排、进入进行中以便重新填写并提交；一旦点击，管理员将<strong>无法从系统里撤销</strong>本次打回。「驳回」可向管理员申请不接受当前打回（需审批）；提交后任务为「驳回审批中」。若管理员<strong>不同意</strong>该申请，任务仍<strong>保持为已打回</strong>（不会自动变为进行中）；若<strong>同意</strong>，任务将恢复至本次打回之前的状态。
         </p>
         <div class="flex flex-wrap gap-2">
-          <el-button type="primary" @click="onResume">接受</el-button>
+          <el-button type="primary" @click="onResume">继续返工</el-button>
           <el-button type="danger" plain @click="openRejectFromSendBack">驳回</el-button>
         </div>
       </div>
@@ -693,6 +791,15 @@ onBeforeUnmount(() => {
       <template #footer>
         <el-button @click="showReject = false">取消</el-button>
         <el-button type="primary" @click="onRejectSubmit">提交驳回</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="termRejectOpen" title="拒绝该申请" width="520px" destroy-on-close>
+      <p class="text-sm text-slate-600 m-0 mb-2">请说明拒绝原因（将写入任务时间线并通知管理员）。</p>
+      <el-input v-model="termRejectReason" type="textarea" :rows="6" placeholder="拒绝原因" />
+      <template #footer>
+        <el-button @click="termRejectOpen = false">取消</el-button>
+        <el-button type="primary" :loading="termRespLoading" @click="submitTerminationReject">提交</el-button>
       </template>
     </el-dialog>
 
